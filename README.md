@@ -32,7 +32,7 @@
 | **🕵️ Dancing Criminal**<br>*(Hannin wa Odoru)* | Social Deduction & Card Dancing | 3–6 | Solo vs AI / P2P | Unique comic art, physical card flight animations, K-9 sniff picker, Alibi bluffs, and sudden escape finishes! |
 | **💎 Heist Royale: Bank Vault** | Simultaneous Bluffing | 3–6 | Solo vs AI / P2P | Secret action selection, greed collisions, EMP and SWAT sabotage; first to bank 15 Gold wins. |
 | **⚡ Buzzer Clash: Trivia Duel** | Live Trivia Buzzer | 2 | Solo vs Bot / P2P | First-to-buzz questions, 15s timer, and a 5s steal window on wrong answers. |
-| **🌌 Stellar Dominion** | 4X Galactic Empires | 2–4 | — | Hex star map, 4-tier tech tree, fleet conquest. **Still under construction — locked on the hub.** |
+| **🌌 Stellar Dominion** | 4X Galactic Empires | 2–4 | Solo vs AI / P2P | Cinematic hex star map with fog of war, colony building, vector fleets, combat, 4-tier tech tree and auto quality scaling for weak devices. |
 | **🏎️ Imti Corsa GT** | 3D GT3 Racing Simulator | 1 | Solo vs AI | Three.js racing sim with slip angles, G-force telemetry, ERS, DRS, damage physics, and touch controls. *(Non-board game area.)* |
 
 ---
@@ -87,8 +87,9 @@
 * **Highlights:** Solo vs a bot of chosen difficulty, or P2P duel.
 
 ### 9. 🌌 Stellar Dominion (`/stellar/`)
-* **Genre:** 4X hex strategy. **Locked on the hub page (under construction).**
-* **Structure:** Rules (`rules.js`), hex math (`hex-engine.js`), bot AI (`bot-ai.js`), UI (`game.js`), and a test runner (`test-runner.js`).
+* **Genre:** Turn-based 4X hex strategy. 3 Action Points per turn, 4 empires, 30 rounds.
+* **Highlights:** Canvas 2D cinematic renderer (parallax starfield, nebula, procedural planets with rings, rotating galactic core, vector ships with engine trails, combat bursts, fog of war). Automatic quality levels (high / medium / low) pick by device and step down if FPS drops. Unlocks the Galactic Nexus tech for an instant win.
+* **Structure:** Rules (`rules.js`), hex math (`hex-engine.js`), bot AI (`bot-ai.js`), UI + renderer (`game.js`), and a test runner (`test-runner.js`).
 
 ### 10. 🏎️ Imti Corsa GT (`/racing/`)
 * **Genre:** 3D GT3 racing simulator (in the "Non-Board Game Area" on the hub).

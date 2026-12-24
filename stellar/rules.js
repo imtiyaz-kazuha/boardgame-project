@@ -4,7 +4,8 @@
  */
 
 if (typeof HexEngine === 'undefined' && typeof require !== 'undefined') {
-  var HexEngine = require('./hex-engine.js');
+  // Browser scripts already load hex-engine.js; Node needs the global attached here.
+  globalThis.HexEngine = require('./hex-engine.js');
 }
 
 const FACTIONS = [

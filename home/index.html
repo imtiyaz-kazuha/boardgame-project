@@ -452,33 +452,30 @@
         </div>
       </article>
 
-      <!-- Game 9: Stellar Dominion (4X Galactic Empires) [LOCKED / UNDER CONSTRUCTION] -->
-      <article class="glass-panel game-card" style="opacity: 0.72; filter: grayscale(20%);">
+      <!-- Game 9: Stellar Dominion (4X Galactic Empires) -->
+      <article class="glass-panel game-card" style="border-color: rgba(56, 189, 248, 0.3); box-shadow: 0 12px 34px rgba(56, 189, 248, 0.1);">
         <div>
-          <div class="game-art-banner" style="background: linear-gradient(135deg, #030712, #1e1b4b, #1f2937); position: relative;">
-            <div class="game-badge-status" style="border-color:#fbbf24; color:#fbbf24;">🔒 Under Construction</div>
+          <div class="game-art-banner" style="background: linear-gradient(135deg, #030712, #1e1b4b, #0e7490); position: relative;">
+            <div class="game-badge-status" style="border-color:#7dd3fc; color:#7dd3fc;">● Live • P2P + AI</div>
             <div style="font-size: 4rem;">🌌</div>
-            <div style="position: absolute; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; font-size: 2.4rem;">
-              🔒
-            </div>
           </div>
           <div class="game-meta">
-            <span class="meta-tag">👥 2-4 Players / 4X AI</span>
+            <span class="meta-tag">👥 2-4 Empires</span>
             <span class="meta-tag">🪐 Hex Star Map</span>
             <span class="meta-tag">🔬 4-Tier Tech Tree</span>
             <span class="meta-tag">🚀 Fleet Conquest</span>
           </div>
-          <h2 class="game-title" style="display: flex; align-items: center; gap: 8px;">
-            <span>Stellar Dominion: 4X</span>
-            <span style="font-size: 1rem;">🔒</span>
-          </h2>
+          <h2 class="game-title">Stellar Dominion: 4X</h2>
           <p class="game-desc">
-            Grand 4X galactic conquest is currently undergoing deep dockyard refitting and orbital calibration. Stay tuned for future galactic expansions!
+            A cinematic 4X galaxy! Explore 61 star sectors, reveal fog of war, found colonies, command vector starship fleets, battle rival empires and climb the tech tree to the Galactic Nexus. Auto-adjusts visual quality for phones.
           </p>
         </div>
         <div style="display: flex; gap: 8px;">
-          <button class="btn btn-secondary" disabled style="flex: 1; cursor: not-allowed; opacity: 0.6; font-weight: 800; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15); color: #94a3b8;">
-            🔒 Locked (In Development)
+          <a href="../stellar/" class="btn btn-primary" style="flex: 2;">
+            Play Stellar →
+          </a>
+          <button class="btn btn-secondary" style="flex: 1; font-size: 0.85rem;" onclick="openStellarRulesModal()">
+            📖 Rules
           </button>
         </div>
       </article>
@@ -733,6 +730,41 @@
       </div>
 
       <button class="btn btn-primary" style="width:100%; margin-top:20px; background:linear-gradient(135deg, #fbbf24, #d97706); color:#000; font-weight:800;" onclick="closeHeistRulesModal()">
+        Got it! Close Rules
+      </button>
+    </div>
+  </div>
+
+  <!-- Stellar Dominion Rules Modal -->
+  <div id="stellarRulesModal" class="glass-panel" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.85); backdrop-filter:blur(10px); z-index:200; align-items:center; justify-content:center; padding:20px;">
+    <div class="glass-panel" style="width:100%; max-width:640px; max-height:85dvh; overflow-y:auto; padding:26px; border-radius:var(--radius-lg); position:relative; border: 1px solid rgba(56, 189, 248, 0.35);">
+      <h2 style="font-size:1.5rem; font-weight:800; margin-bottom:12px; background:linear-gradient(135deg, #7dd3fc, #c084fc); -webkit-background-clip:text; -webkit-text-fill-color:transparent;">
+        🌌 How to Play: Stellar Dominion
+      </h2>
+      <div style="font-size:0.9rem; color:var(--text-muted); line-height:1.7; display:flex; flex-direction:column; gap:14px;">
+        <section>
+          <h4 style="color:#f8fafc; margin-bottom:4px;">🎯 Goal</h4>
+          <p>Score the most Dominion points by Round 30, or research the <strong>Galactic Ascendance Nexus</strong> to win at once. Score = 15 per colony, 10 per tech, 5 per ship, plus the Nexus bonus.</p>
+        </section>
+        <section>
+          <h4 style="color:#f8fafc; margin-bottom:4px;">⚡ Your Turn (3 Action Points)</h4>
+          <ul style="padding-left:20px; display:flex; flex-direction:column; gap:3px;">
+            <li><strong>Move</strong> a ship to an adjacent sector — 1 AP. Each ship moves once per round.</li>
+            <li><strong>Found Colony</strong> with a Colony Ship on a planet — 1 AP, costs 6🪨 4⚡.</li>
+            <li><strong>Build</strong> a ship at one of your colonies — 1 AP.</li>
+            <li><strong>Research</strong> a technology — 1 AP.</li>
+          </ul>
+        </section>
+        <section>
+          <h4 style="color:#f8fafc; margin-bottom:4px;">🪐 Sectors &amp; Combat</h4>
+          <p>Fog hides sectors far from your ships and colonies. If two factions share a sector, they fight at once. Income arrives at the start of each new round.</p>
+        </section>
+        <section>
+          <h4 style="color:#f8fafc; margin-bottom:4px;">🕹️ Controls</h4>
+          <p>Drag to pan, pinch or use +/− to zoom. Tap a sector to scan it. Select your ship, then tap a glowing neighbor to move.</p>
+        </section>
+      </div>
+      <button class="btn btn-primary" style="width:100%; margin-top:18px;" onclick="closeStellarRulesModal()">
         Got it! Close Rules
       </button>
     </div>
@@ -993,6 +1025,12 @@
     }
     function closeHeistRulesModal() {
       document.getElementById('heistRulesModal').style.display = 'none';
+    }
+    function openStellarRulesModal() {
+      document.getElementById('stellarRulesModal').style.display = 'flex';
+    }
+    function closeStellarRulesModal() {
+      document.getElementById('stellarRulesModal').style.display = 'none';
     }
     function openCivisRulesModal() {
       document.getElementById('civisRulesModal').style.display = 'flex';

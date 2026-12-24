@@ -4,7 +4,11 @@
  */
 
 if (typeof TECH_TREE === 'undefined' && typeof require !== 'undefined') {
-  var { TECH_TREE, SHIP_TYPES, StellarRules } = require('./rules.js');
+  // Browser scripts already load rules.js; Node needs these globals attached here.
+  const _rules = require('./rules.js');
+  globalThis.TECH_TREE = _rules.TECH_TREE;
+  globalThis.SHIP_TYPES = _rules.SHIP_TYPES;
+  globalThis.StellarRules = _rules.StellarRules;
 }
 
 class StellarBotAI {
