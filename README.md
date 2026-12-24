@@ -42,7 +42,7 @@
 ### 0. 🏛️ Civis: Dawn of Empires (`/civis/`)
 * **Genre:** Hex empire-builder with a civilization-age theme
 * **Objective:** Reach **8 Victory Points** first. Settle hex lands, harvest grain, timber, brick, ore and crystal, build roads, cities and Wonders.
-* **Highlights:** Tap-to-build glowing spots, drag/pinch map controls, market trade (3→1), raid on rolling 7, longest route bonus (+2 VP), AI empires that fill empty seats, and full P2P rooms via the shared MultiPeerEngine. Canvas 2D rendering with capped pixel ratio and reduced effects on phones.
+* **Highlights:** Painted Civ-style terrain board (grasslands with field patches, forests, rolling hills, snowy mountains, mana crystals, dunes, ocean coast), bronze number tokens, dirt roads and little houses/castles per player. Tap-to-build glowing spots, drag/pinch map controls, market trade (3→1), raid on rolling 7, longest route bonus (+2 VP), AI empires that fill empty seats, and full P2P rooms via the shared MultiPeerEngine. Auto quality levels keep phones fast.
 
 ### 1. 🕵️ Dancing Criminal (`/criminaldance/`)
 * **Inspiration:** *Hannin wa Odoru (The Criminal Dances)*
