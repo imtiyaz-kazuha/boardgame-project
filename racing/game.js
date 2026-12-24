@@ -2229,21 +2229,6 @@ function triggerChequeredFlag() {
 
   modal.classList.remove('hidden');
 
-  if (typeof sendDiscordMatchReport === 'function') {
-    sendDiscordMatchReport({
-      gameName: 'Imti Corsa GT: Pro Simulator',
-      gameIcon: '🏎️',
-      color: finalPos === 1 ? 0xf59e0b : 0x38bdf8,
-      winner: finalPos === 1 ? 'Player 1 (P1 Champion)' : `AI Winner (Player Finished P${finalPos})`,
-      summary: `Grand Prix at **${CIRCUITS[currentCircuitKey].name}** completed! Total Time: **${totalStr}** • Best Lap: **${bestLapFormatted}**`,
-      fields: [
-        { name: '🏁 Position', value: `P${finalPos} / ${aiCars.length + 1}`, inline: true },
-        { name: '⏱️ Total Time', value: totalStr, inline: true },
-        { name: '⚡ Best Lap', value: bestLapFormatted, inline: true },
-        { name: '🏎️ Circuit', value: CIRCUITS[currentCircuitKey].name, inline: true }
-      ]
-    });
-  }
 }
 
 function stepPlayerPhysics(dt) {

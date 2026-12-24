@@ -615,7 +615,7 @@ function initStellarP2P() {
   });
 }
 
-// Final Game Over Score Calculation & Discord Webhook
+// Final Game Over Score Calculation
 function concludeGalacticWar() {
   gameState.players.forEach(p => {
     let score = p.unlockedTechs.length * 10;
@@ -631,22 +631,6 @@ function concludeGalacticWar() {
 
   showToast("DOMINION ACHIEVED!", `${victor.name} has unified the galaxy!`, "👑");
 
-  if (typeof sendDiscordMatchReport === 'function') {
-    const fields = gameState.players.map((p, rank) => ({
-      name: `#${rank + 1} ${p.name}`,
-      value: `**Score: ${p.finalScore}** (Techs: ${p.unlockedTechs.length} | Ships: ${p.fleets.length})`,
-      inline: true
-    }));
-
-    sendDiscordMatchReport({
-      gameName: 'Stellar Dominion: 4X Galactic Empires',
-      gameIcon: '🌌',
-      color: 0x38bdf8,
-      winner: victor.name,
-      summary: `**${victor.name}** established absolute galactic hegemony after 30 galactic eras!`,
-      fields: fields
-    });
-  }
 }
 
 // Toast System

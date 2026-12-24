@@ -725,38 +725,6 @@ function finalizeAndSaveGame(resultString) {
   saveGameToLocalStorage(record);
   renderArchivesList();
 
-  // Send Discord Match Report
-  if (typeof sendDiscordMatchReport === 'function') {
-    const blackName = getPlayerName(BLACK);
-    const whiteName = getPlayerName(WHITE);
-    const blackCaptured = engine.captured[BLACK] || 0;
-    const whiteCaptured = engine.captured[WHITE] || 0;
-
-    sendDiscordMatchReport({
-      gameName: 'Go (Baduk / Weiqi)',
-      gameIcon: '⚪⚫',
-      color: 0x6366f1,
-      winner: resultString,
-      summary: `Match concluded on a **${engine.size}x${engine.size}** board with **${engine.komi} Komi** in **${record.totalMoves} moves**!`,
-      fields: [
-        {
-          name: `⚫ Black: ${blackName}`,
-          value: `Captured: **${blackCaptured}** stones`,
-          inline: true
-        },
-        {
-          name: `⚪ White: ${whiteName}`,
-          value: `Captured: **${whiteCaptured}** stones`,
-          inline: true
-        },
-        {
-          name: '📜 Outcome',
-          value: `**${resultString}**`,
-          inline: false
-        }
-      ]
-    });
-  }
 }
 
 function getStoredGames() {

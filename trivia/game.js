@@ -634,7 +634,7 @@ function scheduleAiSteal() {
 }
 
 // -------------------------------------------------------------
-// Match Conclusion & Discord Webhook
+// Match Conclusion
 // -------------------------------------------------------------
 function endMatch() {
   clearInterval(matchState.timerInterval);
@@ -678,33 +678,6 @@ function endMatch() {
 
   modal.style.display = 'flex';
 
-  // Send stylized Discord Match Report
-  if (typeof sendDiscordMatchReport === 'function') {
-    sendDiscordMatchReport({
-      gameName: 'Buzzer Clash: Trivia Duel',
-      gameIcon: '⚡',
-      color: 0x38bdf8,
-      winner: winnerName,
-      summary: `Completed **${matchState.questions.length}** high-stakes trivia rounds in category **${matchConfig.genre.toUpperCase()}**!`,
-      fields: [
-        {
-          name: `🥇 Champion: ${winnerName}`,
-          value: `**${winnerScore} Points**`,
-          inline: true
-        },
-        {
-          name: `🥈 Runner-up: ${loserName}`,
-          value: `**${loserScore} Points**`,
-          inline: true
-        },
-        {
-          name: '🎮 Settings',
-          value: `Mode: \`${matchConfig.mode.toUpperCase()}\` • Genre: \`${matchConfig.genre}\``,
-          inline: false
-        }
-      ]
-    });
-  }
 }
 
 function startNewGameFromVictory() {
