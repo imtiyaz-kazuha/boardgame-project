@@ -12,6 +12,24 @@ const CIRCUITS = {
       { detect: 0.90, start: 0.94, end: 0.14 },
       { detect: 0.64, start: 0.68, end: 0.78 }
     ],
+    // Variable track width: wide straights for overtaking, narrow corners/esses (half width in metres)
+    widthProfile: [
+      { t: 0.00, half: 12.6 },
+      { t: 0.13, half: 12.6 },
+      { t: 0.19, half: 11.4 },
+      { t: 0.23, half: 10.2 },
+      { t: 0.27, half: 8.4 },
+      { t: 0.34, half: 8.6 },
+      { t: 0.42, half: 9.4 },
+      { t: 0.50, half: 10.0 },
+      { t: 0.58, half: 9.2 },
+      { t: 0.66, half: 8.0 },
+      { t: 0.73, half: 9.4 },
+      { t: 0.80, half: 10.6 },
+      { t: 0.88, half: 12.2 },
+      { t: 0.93, half: 12.6 },
+      { t: 0.97, half: 12.0 }
+    ],
     points: [
       new THREE.Vector3(0, 0, -320), new THREE.Vector3(0, 2, 260),
       new THREE.Vector3(95, 6, 340), new THREE.Vector3(185, 4, 225),
@@ -115,7 +133,28 @@ const TRACK_HALF_WIDTH = 10.4;
 const KERB_WIDTH = 1.75;
 const KERB_HEIGHT = 0.145;
 const WALL_OFFSET = 14.5;
+const RUNOFF_WIDTH = WALL_OFFSET - TRACK_HALF_WIDTH;
 const TRACK_SAMPLES = 1000;
+
+// Interpolated half-width at track position t (0..1). Circuits without a profile keep the base width.
+function circuitHalfWidthAt(spec, t) {
+  const prof = spec && spec.widthProfile;
+  if (!prof || prof.length === 0) return TRACK_HALF_WIDTH;
+  for (let k = 0; k < prof.length; k++) {
+    const a = prof[k];
+    const b = prof[(k + 1) % prof.length];
+    const t0 = a.t;
+    const t1 = (k + 1 === prof.length) ? b.t + 1 : b.t;
+    let tt = t;
+    if (tt < t0) tt += 1;
+    if (tt >= t0 && tt <= t1) {
+      const u = (tt - t0) / Math.max(1e-6, t1 - t0);
+      const su = u * u * (3 - 2 * u);
+      return a.half + (b.half - a.half) * su;
+    }
+  }
+  return prof[0].half;
+}
 
 let currentCircuitKey = 'solaris';
 let trackCurve = null;
@@ -741,11 +780,60 @@ function loadCircuit(circuitKey) {
   totalTrackLength = trackCurve.getLength();
   const metersPerSample = totalTrackLength / TRACK_SAMPLES;
 
-  // True curvature radius (1/m) and reference racing-line offset for AI drivers
+  // Per-sample track width (variable on circuits with a width profile) and wall offset
   for (let i = 0; i < TRACK_SAMPLES; i++) {
     const s = trackSamples[i];
+    s.halfW = circuitHalfWidthAt(spec, s.t);
+    s.wallOff = s.halfW + RUNOFF_WIDTH;
     s.kappa = Math.abs(s.curvature) / (12 * metersPerSample);
-    s.raceOffset = THREE.MathUtils.clamp(-s.curvature * 14.0, -6.4, 6.4);
+  }
+
+  // ----- Precomputed minimum-curvature racing line inside the track corridor -----
+  const lineOff = new Float32Array(TRACK_SAMPLES);
+  const lineLim = new Float32Array(TRACK_SAMPLES);
+  for (let i = 0; i < TRACK_SAMPLES; i++) {
+    lineLim[i] = Math.max(1.5, trackSamples[i].halfW - 1.15);
+  }
+  const wrapIdx = (k) => ((k % TRACK_SAMPLES) + TRACK_SAMPLES) % TRACK_SAMPLES;
+  const lineX = (k) => { const j = wrapIdx(k); const s = trackSamples[j]; return s.pt.x + s.right.x * lineOff[j]; };
+  const lineZ = (k) => { const j = wrapIdx(k); const s = trackSamples[j]; return s.pt.z + s.right.z * lineOff[j]; };
+  for (let iter = 0; iter < 700; iter++) {
+    for (let i = 0; i < TRACK_SAMPLES; i++) {
+      const s = trackSamples[i];
+      const nx = (4 * (lineX(i - 1) + lineX(i + 1)) - (lineX(i - 2) + lineX(i + 2))) / 6;
+      const nz = (4 * (lineZ(i - 1) + lineZ(i + 1)) - (lineZ(i - 2) + lineZ(i + 2))) / 6;
+      let off = (nx - s.pt.x) * s.right.x + (nz - s.pt.z) * s.right.z;
+      off = THREE.MathUtils.clamp(off, -lineLim[i], lineLim[i]);
+      lineOff[i] = lineOff[i] * 0.35 + off * 0.65;
+    }
+  }
+
+  // Racing line curvature and reference corner speed (full physical grip, soft compound)
+  const AI_REF_AERO_AREA = 1.85 + 8 * 0.32;
+  const AI_REF_COMPOUND = 1.08;
+  for (let i = 0; i < TRACK_SAMPLES; i++) {
+    const s = trackSamples[i];
+    s.raceOffset = lineOff[i];
+    const j0 = wrapIdx(i - 3), j1 = wrapIdx(i + 3);
+    const ax = lineX(i) - lineX(j0), az = lineZ(i) - lineZ(j0);
+    const bx = lineX(j1) - lineX(i), bz = lineZ(j1) - lineZ(i);
+    const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+    const cross = (ax * bz - az * bx) / (la * lb);
+    const dot = (ax * bx + az * bz) / (la * lb);
+    const dTheta = Math.atan2(cross, dot);
+    const kappaLine = Math.abs(dTheta) / (3 * metersPerSample);
+    s.lineKappa = kappaLine;
+    if (kappaLine > 1e-5) {
+      let vC = 60;
+      for (let it = 0; it < 4; it++) {
+        const df = 0.5 * 1.225 * AI_REF_AERO_AREA * vC * vC;
+        const gripScale = (1.0 + Math.min(0.85, df / 9500)) * AI_REF_COMPOUND;
+        vC = Math.sqrt(LAT_GRIP_ACCEL_BASE * gripScale / kappaLine);
+      }
+      s.lineVRef = vC;
+    } else {
+      s.lineVRef = 500;
+    }
   }
 
   const asphaltPos = [], asphaltIdx = [];
@@ -758,13 +846,13 @@ function loadCircuit(circuitKey) {
   for (let i = 0; i <= TRACK_SAMPLES; i++) {
     const idx = i % TRACK_SAMPLES;
     const s = trackSamples[idx];
-    const pL = s.pt.clone().addScaledVector(s.right, -TRACK_HALF_WIDTH);
-    const pR = s.pt.clone().addScaledVector(s.right,  TRACK_HALF_WIDTH);
+    const pL = s.pt.clone().addScaledVector(s.right, -s.halfW);
+    const pR = s.pt.clone().addScaledVector(s.right,  s.halfW);
 
     asphaltPos.push(pL.x, pL.y + 0.015, pL.z, pR.x, pR.y + 0.015, pR.z);
 
-    const roL = s.pt.clone().addScaledVector(s.right, -(WALL_OFFSET - 0.2));
-    const roR = s.pt.clone().addScaledVector(s.right,  (WALL_OFFSET - 0.2));
+    const roL = s.pt.clone().addScaledVector(s.right, -(s.wallOff - 0.2));
+    const roR = s.pt.clone().addScaledVector(s.right,  (s.wallOff - 0.2));
     runoffPos.push(
       roL.x, roL.y + 0.008, roL.z,
       pL.x,  pL.y  + 0.012, pL.z,
@@ -778,8 +866,8 @@ function loadCircuit(circuitKey) {
     runoffCol.push(roColorL[0], roColorL[1], roColorL[2], roColorL[0], roColorL[1], roColorL[2]);
     runoffCol.push(roColorR[0], roColorR[1], roColorR[2], roColorR[0], roColorR[1], roColorR[2]);
 
-    const wL = s.pt.clone().addScaledVector(s.right, -WALL_OFFSET);
-    const wR = s.pt.clone().addScaledVector(s.right,  WALL_OFFSET);
+    const wL = s.pt.clone().addScaledVector(s.right, -s.wallOff);
+    const wR = s.pt.clone().addScaledVector(s.right,  s.wallOff);
     wallPos.push(
       wL.x, wL.y,         wL.z,
       wL.x, wL.y + wallH, wL.z,
@@ -794,8 +882,7 @@ function loadCircuit(circuitKey) {
     const wc = isBlue ? [0.82, 0.85, 0.90] : [0.15, 0.38, 0.68];
     for (let k = 0; k < 4; k++) wallCol.push(wc[0], wc[1], wc[2]);
 
-    const apexShift = THREE.MathUtils.clamp(s.curvature * 12, -TRACK_HALF_WIDTH * 0.58, TRACK_HALF_WIDTH * 0.58);
-    const lineCenter = s.pt.clone().addScaledVector(s.right, apexShift);
+    const lineCenter = s.pt.clone().addScaledVector(s.right, s.raceOffset);
     const lL = lineCenter.clone().addScaledVector(s.right, -0.48);
     const lR = lineCenter.clone().addScaledVector(s.right,  0.48);
     linePos.push(lL.x, lL.y + 0.038, lL.z, lR.x, lR.y + 0.038, lR.z);
@@ -818,8 +905,8 @@ function loadCircuit(circuitKey) {
 
       const nextIdx = (i + 1) % TRACK_SAMPLES;
       const nextS = trackSamples[nextIdx];
-      const npL = nextS.pt.clone().addScaledVector(nextS.right, -TRACK_HALF_WIDTH);
-      const npR = nextS.pt.clone().addScaledVector(nextS.right,  TRACK_HALF_WIDTH);
+      const npL = nextS.pt.clone().addScaledVector(nextS.right, -nextS.halfW);
+      const npR = nextS.pt.clone().addScaledVector(nextS.right,  nextS.halfW);
 
       if (kerbActiveL[idx] && kerbActiveL[nextIdx]) {
         const baseK = kerbPos.length / 3;
@@ -827,12 +914,12 @@ function loadCircuit(circuitKey) {
         const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
 
         const kL0_in  = pL.clone();
-        const kL0_mid = s.pt.clone().addScaledVector(s.right, -(TRACK_HALF_WIDTH + 0.35));
-        const kL0_out = s.pt.clone().addScaledVector(s.right, -(TRACK_HALF_WIDTH + KERB_WIDTH));
+        const kL0_mid = s.pt.clone().addScaledVector(s.right, -(s.halfW + 0.35));
+        const kL0_out = s.pt.clone().addScaledVector(s.right, -(s.halfW + KERB_WIDTH));
 
         const kL1_in  = npL.clone();
-        const kL1_mid = nextS.pt.clone().addScaledVector(nextS.right, -(TRACK_HALF_WIDTH + 0.35));
-        const kL1_out = nextS.pt.clone().addScaledVector(nextS.right, -(TRACK_HALF_WIDTH + KERB_WIDTH));
+        const kL1_mid = nextS.pt.clone().addScaledVector(nextS.right, -(nextS.halfW + 0.35));
+        const kL1_out = nextS.pt.clone().addScaledVector(nextS.right, -(nextS.halfW + KERB_WIDTH));
 
         kerbPos.push(
           kL0_out.x, kL0_out.y + saw0 * 0.85, kL0_out.z,
@@ -861,12 +948,12 @@ function loadCircuit(circuitKey) {
         const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
 
         const kR0_in  = pR.clone();
-        const kR0_mid = s.pt.clone().addScaledVector(s.right, (TRACK_HALF_WIDTH + 0.35));
-        const kR0_out = s.pt.clone().addScaledVector(s.right, (TRACK_HALF_WIDTH + KERB_WIDTH));
+        const kR0_mid = s.pt.clone().addScaledVector(s.right, (s.halfW + 0.35));
+        const kR0_out = s.pt.clone().addScaledVector(s.right, (s.halfW + KERB_WIDTH));
 
         const kR1_in  = npR.clone();
-        const kR1_mid = nextS.pt.clone().addScaledVector(nextS.right, (TRACK_HALF_WIDTH + 0.35));
-        const kR1_out = nextS.pt.clone().addScaledVector(nextS.right, (TRACK_HALF_WIDTH + KERB_WIDTH));
+        const kR1_mid = nextS.pt.clone().addScaledVector(nextS.right, (nextS.halfW + 0.35));
+        const kR1_out = nextS.pt.clone().addScaledVector(nextS.right, (nextS.halfW + KERB_WIDTH));
 
         kerbPos.push(
           kR0_in.x,  kR0_in.y  + 0.02,        kR0_in.z,
@@ -970,17 +1057,18 @@ function loadCircuit(circuitKey) {
   const sf = trackSamples[0];
   const gantry = new THREE.Group();
   const postMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b });
+  const sfHalfW = sf.halfW || TRACK_HALF_WIDTH;
   const pL = new THREE.Mesh(new THREE.BoxGeometry(0.9, 7.5, 0.9), postMat);
-  pL.position.set(-TRACK_HALF_WIDTH - 2, 3.75, 0);
+  pL.position.set(-sfHalfW - 2, 3.75, 0);
   const pR = pL.clone();
-  pR.position.x = TRACK_HALF_WIDTH + 2;
+  pR.position.x = sfHalfW + 2;
   const topBar = new THREE.Mesh(
-    new THREE.BoxGeometry((TRACK_HALF_WIDTH + 2.5) * 2, 1.5, 1.2),
+    new THREE.BoxGeometry((sfHalfW + 2.5) * 2, 1.5, 1.2),
     new THREE.MeshStandardMaterial({ color: 0x0f172a })
   );
   topBar.position.set(0, 7.2, 0);
   const startLine = new THREE.Mesh(
-    new THREE.PlaneGeometry(TRACK_HALF_WIDTH * 2, 2.2),
+    new THREE.PlaneGeometry(sfHalfW * 2, 2.2),
     new THREE.MeshBasicMaterial({ color: 0xffffff })
   );
   startLine.rotation.x = -Math.PI / 2;
@@ -1016,7 +1104,7 @@ function loadCircuit(circuitKey) {
       const poleMesh = new THREE.Mesh(poleGeo, poleMat);
       poleMesh.position.y = 0.65;
       boardGroup.add(signMesh, poleMesh);
-      boardGroup.position.copy(s.pt.clone().addScaledVector(s.right, outsideSide * (TRACK_HALF_WIDTH + 2.4)));
+      boardGroup.position.copy(s.pt.clone().addScaledVector(s.right, outsideSide * (s.halfW + 2.4)));
       boardGroup.rotation.y = Math.atan2(s.tan.x, s.tan.z);
       circuitGroup.add(boardGroup);
     });
@@ -1032,7 +1120,7 @@ function loadCircuit(circuitKey) {
     const poleMesh = new THREE.Mesh(poleGeo, poleMat);
     poleMesh.position.y = 0.75;
     drsSign.add(signMesh, poleMesh);
-    drsSign.position.copy(s.pt.clone().addScaledVector(s.right, -(TRACK_HALF_WIDTH + 2.5)));
+    drsSign.position.copy(s.pt.clone().addScaledVector(s.right, -(s.halfW + 2.5)));
     drsSign.rotation.y = Math.atan2(s.tan.x, s.tan.z);
     circuitGroup.add(drsSign);
   });
@@ -1561,6 +1649,7 @@ function stepAiPhysics(dt) {
 
     const latOff = ai._lat;
     const speedMs = ai._speed;
+    const halfWNow = nearest.sample.halfW || TRACK_HALF_WIDTH;
 
     // ---------- Race awareness: cars ahead, behind, and alongside ----------
     let ahead = null, aheadGapM = Infinity, aheadLat = 0;
@@ -1593,8 +1682,9 @@ function stepAiPhysics(dt) {
     const cornerScan = Math.min(TRACK_SAMPLES - 1, Math.round(150 / ds));
     for (let k = 3; k <= cornerScan; k++) {
       const sK = trackSamples[(nearest.index + k) % TRACK_SAMPLES];
-      if (sK.kappa > cornerKappa) {
-        cornerKappa = sK.kappa;
+      const kLine = sK.lineKappa || sK.kappa;
+      if (kLine > cornerKappa) {
+        cornerKappa = kLine;
         cornerDist = k * ds;
         // Inside of a corner is the negative lateral side (lateral offset uses right vector)
         cornerInside = -(Math.sign(sK.curvature) || 1);
@@ -1622,7 +1712,8 @@ function stepAiPhysics(dt) {
       ai.attackTimer = 2.4;
     }
     // Divebomb: late brake down the inside into the corner
-    const commit = THREE.MathUtils.clamp(0.90 + (ai.paceFactor - 1.0) * 0.6, 0.85, 0.97);
+    // Fraction of physical grip the AI driver uses. Scales with difficulty and grid pace.
+    const commit = THREE.MathUtils.clamp(0.72 + (ai.paceFactor - 0.88) * 0.85, 0.68, 1.0);
     if (ahead && aheadGapM < 16 && (aheadGapM / Math.max(speedMs, 15)) < 0.75 &&
         cornerAhead && cornerDist > 14 && cornerDist < 80 &&
         ai.attackCar === ahead && ai.attackSide === cornerInside &&
@@ -1648,13 +1739,13 @@ function stepAiPhysics(dt) {
     const lookDist = THREE.MathUtils.clamp(8 + speedMs * 0.30, 10, 32);
     const targetIdx = (nearest.index + Math.max(4, Math.round(lookDist / ds))) % TRACK_SAMPLES;
     const targetS = trackSamples[targetIdx];
-    const cornerBlend = THREE.MathUtils.clamp(targetS.kappa * 150, 0, 1);
-    const laneBase = ai.lanePref * 1.3;
+    const cornerBlend = THREE.MathUtils.clamp((targetS.lineKappa || targetS.kappa) * 150, 0, 1);
+    const laneBase = THREE.MathUtils.clamp(ai.lanePref * 1.3, -(targetS.halfW - 1.6), targetS.halfW - 1.6);
     let desiredLat = THREE.MathUtils.lerp(laneBase, targetS.raceOffset, cornerBlend);
 
     if (ai.attackCar === ahead && ahead) {
       const side = ai.attackSide || 1;
-      const maxEdge = TRACK_HALF_WIDTH - 1.05;
+      const maxEdge = halfWNow - 1.05;
       let attackLat;
       if (diving || (cornerAhead && cornerDist < 75)) {
         attackLat = side * maxEdge;
@@ -1666,7 +1757,7 @@ function stepAiPhysics(dt) {
       const blend = THREE.MathUtils.clamp((34 - aheadGapM) / 16, 0, 1);
       desiredLat = THREE.MathUtils.lerp(desiredLat, attackLat, blend);
     } else if (ai.defendTimer > 0 && cornerAhead) {
-      const maxEdge = TRACK_HALF_WIDTH - 1.1;
+      const maxEdge = halfWNow - 1.1;
       desiredLat = THREE.MathUtils.lerp(desiredLat, ai.defendSide * maxEdge, 0.85);
     }
 
@@ -1684,28 +1775,27 @@ function stepAiPhysics(dt) {
         }
       }
     }
-    desiredLat = THREE.MathUtils.clamp(desiredLat, -(TRACK_HALF_WIDTH - 1.0), TRACK_HALF_WIDTH - 1.0);
+    desiredLat = THREE.MathUtils.clamp(desiredLat, -(halfWNow - 1.0), halfWNow - 1.0);
     ai.targetLat = THREE.MathUtils.lerp(ai.targetLat, desiredLat, THREE.MathUtils.clamp(dt * 4.0, 0, 1));
 
     // ---------- Speed profile: corner limit from the shared physics ----------
     const aeroArea = 1.85 + ai.wingLevel * 0.32;
-    const compoundGrip = COMPOUND_GRIP[ai.compound] || 1.0;
     const decelBase = diving ? AI_TUNE.diveBrakeDecel : AI_TUNE.brakeDecel;
     const dfScaleNow = 1.0 + Math.min(0.85, 0.5 * 1.225 * aeroArea * speedMs * speedMs / 9500);
     const brakeDecel = decelBase * Math.min(1.45, dfScaleNow);
 
+    // Reference corner speed comes from the precomputed racing-line curvature,
+    // scaled by the fraction of physical grip this driver is willing to use.
+    const gripFraction = THREE.MathUtils.clamp(commit * AI_TUNE.cornerGrip, 0.35, 1.0);
+    const speedScale = Math.sqrt(gripFraction);
     let allowedSpeedNow = 999;
     const horizonM = Math.max(45, (speedMs * speedMs) / (2 * brakeDecel) + 35);
     const speedScan = Math.min(TRACK_SAMPLES - 1, Math.round(horizonM / ds));
     for (let k = 1; k <= speedScan; k++) {
-      const kappaK = trackSamples[(nearest.index + k) % TRACK_SAMPLES].kappa;
-      if (kappaK < 1e-5) continue;
-      let vCorner = 55;
-      for (let it = 0; it < 3; it++) {
-        const df = 0.5 * 1.225 * aeroArea * vCorner * vCorner;
-        const gripScale = (1.0 + Math.min(0.85, df / 9500)) * compoundGrip;
-        vCorner = Math.sqrt(LAT_GRIP_ACCEL_BASE * gripScale * commit * AI_TUNE.cornerGrip / kappaK);
-      }
+      const sK = trackSamples[(nearest.index + k) % TRACK_SAMPLES];
+      const vRef = sK.lineVRef || 500;
+      if (vRef > 400) continue;
+      const vCorner = vRef * speedScale;
       const d = Math.max(0, k * ds - 1.5);
       const vAllowed = Math.sqrt(vCorner * vCorner + 2 * brakeDecel * d);
       if (vAllowed < allowedSpeedNow) allowedSpeedNow = vAllowed;
@@ -1716,8 +1806,6 @@ function stepAiPhysics(dt) {
     if (speedMs > allowedSpeedNow + 0.35) {
       wantBrake = THREE.MathUtils.clamp((speedMs - allowedSpeedNow) / 4.5, 0.3, 1.0);
       wantThrottle = 0.0;
-    } else if (speedMs > allowedSpeedNow - 1.2 && cornerAhead && cornerDist < 90) {
-      wantThrottle = 0.45; // settle the car before turn-in
     }
     // Recover after a hit or a big slide: ease off and let steering catch the car
     const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
@@ -1778,12 +1866,14 @@ function stepAiPhysics(dt) {
     const wallRelX = ai.x - wallCheck.pt.x;
     const wallRelZ = ai.z - wallCheck.pt.z;
     const latWall = wallRelX * wallCheck.right.x + wallRelZ * wallCheck.right.z;
-    const maxBarrier = WALL_OFFSET - 1.5;
+    const halfWall = wallCheck.halfW || TRACK_HALF_WIDTH;
+    const wallOffWall = wallCheck.wallOff || WALL_OFFSET;
+    const maxBarrier = wallOffWall - 1.5;
 
     // Gravel / runoff slows the car just like the player's car
-    const offLimit = TRACK_HALF_WIDTH + KERB_WIDTH + 0.3;
+    const offLimit = halfWall + KERB_WIDTH + 0.3;
     if (Math.abs(latWall) > offLimit && Math.abs(latWall) <= maxBarrier) {
-      const gravelBrake = Math.min(1.0, (Math.abs(latWall) - (TRACK_HALF_WIDTH + KERB_WIDTH)) / 2.5);
+      const gravelBrake = Math.min(1.0, (Math.abs(latWall) - (halfWall + KERB_WIDTH)) / 2.5);
       ai.vx *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
       ai.vz *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
     }
@@ -1805,7 +1895,7 @@ function stepAiPhysics(dt) {
     ai.visual.brakeLightMat.color.setHex(ai.brake > 0.05 ? 0xff1122 : 0x440000);
 
     // AI Bottoming Out Sparks: only on actual kerbs, compression dips, or occasional bump at extreme speed
-    const aiNearEdge = Math.abs(latWall) >= (TRACK_HALF_WIDTH - 0.5) && Math.abs(latWall) <= (TRACK_HALF_WIDTH + KERB_WIDTH + 0.3);
+    const aiNearEdge = Math.abs(latWall) >= (halfWall - 0.5) && Math.abs(latWall) <= (halfWall + KERB_WIDTH + 0.3);
     const aiOnKerb = aiNearEdge && ((latWall < 0 && wallCheck.hasKerbL) || (latWall > 0 && wallCheck.hasKerbR));
     const aiDipStrike = (wallCheck.yCompression || 0) > 0.022 && speedMs > 46;
     const aiBumpStrike = speedMs > 68 && (ai.lastTrackIdx % 47 < 2);
@@ -2183,7 +2273,7 @@ function endQualifyingSession() {
       isAi: true,
       id: ai.id,
       name: ai.name,
-      bestLapMs: ai.bestLapMs || (88000 / ai.paceFactor + (Math.random() * 2500)),
+      bestLapMs: ai.bestLapMs || ((totalTrackLength / 66) * 1000 / ai.paceFactor + (Math.random() * 1200)),
       color: '#' + ai.visual.paintMat.color.getHexString()
     }))
   ];
@@ -2333,7 +2423,7 @@ function triggerChequeredFlag() {
 const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
 const LAT_GRIP_ACCEL_BASE = (17500 + 18500 * 1.1) * 0.891 / 1250; // m/s^2 at grip multiplier 1.0
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 0.75, brakeDecel: 15.4, diveBrakeDecel: 12.2 };
+const AI_TUNE = { cornerGrip: 1.0, brakeDecel: 16.8, diveBrakeDecel: 13.0 };
 
 function carGripState(c, speedMs) {
   const drsDownforceMultiplier = c.drsActive ? 0.65 : 1.0;
@@ -2462,10 +2552,12 @@ function stepPlayerPhysics(dt) {
 
   const rel = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
   const latOff = rel.dot(nearest.sample.right);
-  const maxWall = WALL_OFFSET - 1.4;
+  const halfWPlayer = nearest.sample.halfW || TRACK_HALF_WIDTH;
+  const wallOffPlayer = nearest.sample.wallOff || WALL_OFFSET;
+  const maxWall = wallOffPlayer - 1.4;
 
-  const isOffTrack = Math.abs(latOff) > (TRACK_HALF_WIDTH + KERB_WIDTH + 0.3);
-  const inKerbBand = Math.abs(latOff) >= (TRACK_HALF_WIDTH - 0.3) && Math.abs(latOff) <= (TRACK_HALF_WIDTH + KERB_WIDTH + 0.25);
+  const isOffTrack = Math.abs(latOff) > (halfWPlayer + KERB_WIDTH + 0.3);
+  const inKerbBand = Math.abs(latOff) >= (halfWPlayer - 0.3) && Math.abs(latOff) <= (halfWPlayer + KERB_WIDTH + 0.25);
   const isOnActualKerb = inKerbBand && ((latOff < 0 && nearest.sample.hasKerbL) || (latOff > 0 && nearest.sample.hasKerbR));
   const isCompressionDip = (nearest.sample.yCompression || 0) > 0.020 && speedMs > 44;
   const isHighSpeedBump = speedMs > 69 && (nearest.index % 43 < 2);
@@ -2478,7 +2570,7 @@ function stepPlayerPhysics(dt) {
   }
 
   if (isOffTrack && Math.abs(latOff) <= maxWall) {
-    const gravelBrake = Math.min(1.0, (Math.abs(latOff) - (TRACK_HALF_WIDTH + KERB_WIDTH)) / 2.5);
+    const gravelBrake = Math.min(1.0, (Math.abs(latOff) - (halfWPlayer + KERB_WIDTH)) / 2.5);
     car.vx *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
     car.vz *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
     if (speedMs > 10 && Math.random() < 0.25) {
