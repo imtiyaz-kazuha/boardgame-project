@@ -1622,7 +1622,7 @@ function stepAiPhysics(dt) {
       ai.attackTimer = 2.4;
     }
     // Divebomb: late brake down the inside into the corner
-    const commit = THREE.MathUtils.clamp(0.90 * ai.paceFactor, 0.82, 1.0);
+    const commit = THREE.MathUtils.clamp(0.90 + (ai.paceFactor - 1.0) * 0.6, 0.85, 0.97);
     if (ahead && aheadGapM < 16 && (aheadGapM / Math.max(speedMs, 15)) < 0.75 &&
         cornerAhead && cornerDist > 14 && cornerDist < 80 &&
         ai.attackCar === ahead && ai.attackSide === cornerInside &&
