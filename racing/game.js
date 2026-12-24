@@ -240,10 +240,11 @@ renderer.setPixelRatio(1.0);
 renderer.shadowMap.enabled = false;
 if (THREE.ACESFilmicToneMapping !== undefined) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.18;
+  renderer.toneMappingExposure = 1.06;
 }
-if (THREE.sRGBEncoding !== undefined) {
-  renderer.outputEncoding = THREE.sRGBEncoding;
+// Use linear output so authored hex colors and textures display as intended (sRGB output made the scene washed out/white).
+if (THREE.LinearEncoding !== undefined) {
+  renderer.outputEncoding = THREE.LinearEncoding;
 }
 
 const scene = new THREE.Scene();
@@ -314,32 +315,32 @@ function updateCircuitAtmosphere(theme) {
 
   let topSky = '#070b19', midSky = '#16264c', lowSky = '#3b426f', horizSky = '#f59e0b';
   let fogColor = 0x131e33, fogDensity = 0.00055;
-  let groundColor = 0x152c1e;
+  let groundColor = 0x0f2416;
   let hemiSky = 0xffedd5, hemiGround = 0x1e293b;
   let sunColor = 0xfffaed, sunIntensity = 1.25;
 
   if (theme === 'spa') {
     topSky = '#0b1622'; midSky = '#1e2e3d'; lowSky = '#334856'; horizSky = '#64748b';
     fogColor = 0x1e2e3d; fogDensity = 0.00085;
-    groundColor = 0x0f2918;
+    groundColor = 0x0b1f12;
     hemiSky = 0xdbeafe; hemiGround = 0x0f172a;
     sunColor = 0xfef08a; sunIntensity = 1.05;
   } else if (theme === 'monza') {
     topSky = '#0f172a'; midSky = '#1e3a5f'; lowSky = '#7c2d12'; horizSky = '#ea580c';
     fogColor = 0x2a1b18; fogDensity = 0.00045;
-    groundColor = 0x2d3716;
+    groundColor = 0x1f2710;
     hemiSky = 0xfef3c7; hemiGround = 0x451a03;
     sunColor = 0xffedd5; sunIntensity = 1.35;
   } else if (theme === 'nurburgring') {
     topSky = '#0d131f'; midSky = '#192636'; lowSky = '#2e3d48'; horizSky = '#475569';
     fogColor = 0x1e293b; fogDensity = 0.00095;
-    groundColor = 0x14281a;
+    groundColor = 0x0d1f14;
     hemiSky = 0xe2e8f0; hemiGround = 0x1e293b;
     sunColor = 0xf8fafc; sunIntensity = 1.0;
   } else if (theme === 'silverstone') {
     topSky = '#0a1931'; midSky = '#183863'; lowSky = '#42688f'; horizSky = '#93c5fd';
     fogColor = 0x1e2e42; fogDensity = 0.0005;
-    groundColor = 0x16331d;
+    groundColor = 0x0f2415;
     hemiSky = 0xe0f2fe; hemiGround = 0x1e293b;
     sunColor = 0xffffff; sunIntensity = 1.3;
   }
@@ -589,7 +590,7 @@ function generateProceduralWallTexture() {
   const ctx = c.getContext('2d');
 
   // Concrete / SAFER barrier base
-  ctx.fillStyle = '#cbd5e1';
+  ctx.fillStyle = '#a6aebb';
   ctx.fillRect(0, 0, 512, 128);
 
   // Upper dark steel guardrail coping + corrugated ribs
@@ -739,6 +740,13 @@ function loadCircuit(circuitKey) {
 
   totalTrackLength = trackCurve.getLength();
   const metersPerSample = totalTrackLength / TRACK_SAMPLES;
+
+  // True curvature radius (1/m) and reference racing-line offset for AI drivers
+  for (let i = 0; i < TRACK_SAMPLES; i++) {
+    const s = trackSamples[i];
+    s.kappa = Math.abs(s.curvature) / (12 * metersPerSample);
+    s.raceOffset = THREE.MathUtils.clamp(-s.curvature * 14.0, -6.4, 6.4);
+  }
 
   const asphaltPos = [], asphaltIdx = [];
   const kerbPos = [], kerbCol = [], kerbIdx = [];
@@ -903,7 +911,7 @@ function loadCircuit(circuitKey) {
       map: asphaltTex,
       bumpMap: proceduralAsphaltBump,
       bumpScale: 0.045,
-      color: 0xd4d8e0,
+      color: 0xb4bac6,
       roughness: 0.78,
       metalness: 0.14
     })
@@ -1463,6 +1471,10 @@ function spawnAiGrid(count, customGridOrder = null) {
       steerAngle: 0,
       throttle: 0,
       brake: 0,
+      mass: 1250, inertia: 2150, wheelbase: 2.75, cgFront: 1.34, cgRear: 1.41,
+      wingLevel: 8, compound: 'soft', damageHealth: 100, engineAlive: true, handbrake: false, downforceN: 0,
+      targetLat: lanePref, attackCar: null, attackSide: 0, attackTimer: 0, diveTimer: 0,
+      defendCar: null, defendSide: 0, defendTimer: 0, defendCooldown: 0,
       lanePref,
       laps: 1,
       progressT: s.t,
@@ -1516,10 +1528,23 @@ function findNearestTrackSample(x, z, hintIdx = -1) {
 
 function stepAiPhysics(dt) {
   const zones = (CIRCUITS[currentCircuitKey] && CIRCUITS[currentCircuitKey].drsZones) || [];
-  const allRacers = [car, ...aiCars];
+  const racers = [car, ...aiCars];
+  const ds = totalTrackLength / TRACK_SAMPLES;
+  const trackLen = totalTrackLength;
+
+  // Cache track-relative state for every car (progress score, lateral offset, speed)
+  racers.forEach(r => {
+    const hint = (typeof r.lastTrackIdx === 'number') ? r.lastTrackIdx : -1;
+    const near = findNearestTrackSample(r.x, r.z, hint);
+    const s = near.sample;
+    r._near = near;
+    r._lat = (r.x - s.pt.x) * s.right.x + (r.z - s.pt.z) * s.right.z;
+    r._score = (r.laps || 1) + (r.progressT || 0);
+    r._speed = Math.hypot(r.vx, r.vz);
+  });
 
   aiCars.forEach((ai) => {
-    const nearest = findNearestTrackSample(ai.x, ai.z, ai.lastTrackIdx);
+    const nearest = ai._near;
     ai.progressT = nearest.sample.t;
 
     if (nearest.index > 500 && nearest.index < 620) ai.passedHalfway = true;
@@ -1534,114 +1559,210 @@ function stepAiPhysics(dt) {
     }
     ai.lastTrackIdx = nearest.index;
 
-    const speedMs = Math.hypot(ai.vx, ai.vz);
+    const latOff = ai._lat;
+    const speedMs = ai._speed;
 
-    let maxCurveAhead = 0;
-    let curveDistMeters = 0;
-    const scanHorizon = 38;
-    for (let k = 2; k <= scanHorizon; k++) {
-      const sampleK = trackSamples[(nearest.index + k) % TRACK_SAMPLES];
-      const cAbs = Math.abs(sampleK.curvature);
-      if (cAbs > maxCurveAhead) {
-        maxCurveAhead = cAbs;
-        curveDistMeters = k * (totalTrackLength / TRACK_SAMPLES);
+    // ---------- Race awareness: cars ahead, behind, and alongside ----------
+    let ahead = null, aheadGapM = Infinity, aheadLat = 0;
+    let behind = null, behindGapM = Infinity;
+    const alongside = [];
+    for (const other of racers) {
+      if (other === ai) continue;
+      let dLong = (other._score - ai._score) * trackLen;
+      if (dLong > trackLen / 2) dLong -= trackLen;
+      if (dLong < -trackLen / 2) dLong += trackLen;
+      const dLat = other._lat - latOff;
+      if (Math.abs(dLong) < 6.5 && Math.abs(dLat) < 3.1) {
+        alongside.push({ car: other, dLong, dLat, lat: other._lat });
+      }
+      if (dLong > 0.6 && dLong < 55 && Math.abs(dLat) < 5.5 && dLong < aheadGapM) {
+        ahead = other; aheadGapM = dLong; aheadLat = other._lat;
+      }
+      if (dLong < -0.6 && dLong > -30 && Math.abs(dLat) < 4.8 && -dLong < behindGapM) {
+        behind = other; behindGapM = -dLong;
       }
     }
 
-    const isStraight = maxCurveAhead < 0.012;
-    const topSpeedMs = 84 * ai.paceFactor;
-    const targetApexSpeedMs = Math.max(20.0 * ai.paceFactor, topSpeedMs - maxCurveAhead * 95);
+    ai.attackTimer = Math.max(0, ai.attackTimer - dt);
+    ai.diveTimer = Math.max(0, ai.diveTimer - dt);
+    ai.defendTimer = Math.max(0, ai.defendTimer - dt);
+    ai.defendCooldown = Math.max(0, ai.defendCooldown - dt);
 
-    const decelRate = 13.8 * ai.paceFactor;
-    const speedDiffSq = Math.max(0, speedMs * speedMs - targetApexSpeedMs * targetApexSpeedMs);
-    const requiredBrakingDist = speedDiffSq / (2 * decelRate);
+    // ---------- Scan the upcoming corner ----------
+    let cornerKappa = 0, cornerDist = Infinity, cornerInside = -1;
+    const cornerScan = Math.min(TRACK_SAMPLES - 1, Math.round(150 / ds));
+    for (let k = 3; k <= cornerScan; k++) {
+      const sK = trackSamples[(nearest.index + k) % TRACK_SAMPLES];
+      if (sK.kappa > cornerKappa) {
+        cornerKappa = sK.kappa;
+        cornerDist = k * ds;
+        // Inside of a corner is the negative lateral side (lateral offset uses right vector)
+        cornerInside = -(Math.sign(sK.curvature) || 1);
+      }
+    }
+    const cornerAhead = cornerKappa > 0.0040;
 
-    if (speedMs > targetApexSpeedMs + 0.8 && curveDistMeters <= requiredBrakingDist + 3.5) {
-      ai.brake = Math.min(1.0, 0.82 + (speedMs - targetApexSpeedMs) / 7.0);
-      ai.throttle = 0;
-    } else {
-      ai.throttle = 1.0;
-      ai.brake = 0;
+    // ---------- Attacking: close behind a car, pick a side / divebomb ----------
+    if (ai.attackCar) {
+      if (ai.attackCar._score <= ai._score || (ai.attackCar !== ahead && aheadGapM > 40)) {
+        ai.attackCar = null;
+        ai.attackSide = 0;
+      }
+    }
+    if (ahead && aheadGapM < 34 && !ai.attackCar) {
+      let side;
+      if (cornerAhead && cornerDist < 95) {
+        side = cornerInside; // go for the inside
+      } else {
+        side = aheadLat >= 0 ? -1 : 1; // pass on the side with more room
+        if (aheadLat * side > 4.2) side = -side;
+      }
+      ai.attackCar = ahead;
+      ai.attackSide = side;
+      ai.attackTimer = 2.4;
+    }
+    // Divebomb: late brake down the inside into the corner
+    const commit = THREE.MathUtils.clamp(0.90 * ai.paceFactor, 0.82, 1.0);
+    if (ahead && aheadGapM < 16 && (aheadGapM / Math.max(speedMs, 15)) < 0.75 &&
+        cornerAhead && cornerDist > 14 && cornerDist < 80 &&
+        ai.attackCar === ahead && ai.attackSide === cornerInside &&
+        ai.defendTimer <= 0 && ai.paceFactor >= 0.93) {
+      if (ai.diveTimer <= 0 && cornerDist < 55) {
+        ai.diveTimer = 1.8;
+      }
+    }
+    const diving = ai.diveTimer > 0 && ai.attackCar !== null && cornerAhead && cornerDist > 4;
+
+    // ---------- Defending: cover the inside once, leave a car width (F1 style) ----------
+    if (behind && behindGapM < 20 && cornerAhead && cornerDist < 120 && cornerDist > 12) {
+      if (ai.defendCar !== behind && ai.defendCooldown <= 0) {
+        ai.defendCar = behind;
+        ai.defendSide = cornerInside;
+        ai.defendTimer = 2.6;
+        ai.defendCooldown = 4.2;
+      }
+    }
+    if (ai.defendTimer <= 0) ai.defendCar = null;
+
+    // ---------- Target lateral line ----------
+    const lookDist = THREE.MathUtils.clamp(8 + speedMs * 0.30, 10, 32);
+    const targetIdx = (nearest.index + Math.max(4, Math.round(lookDist / ds))) % TRACK_SAMPLES;
+    const targetS = trackSamples[targetIdx];
+    const cornerBlend = THREE.MathUtils.clamp(targetS.kappa * 150, 0, 1);
+    const laneBase = ai.lanePref * 1.3;
+    let desiredLat = THREE.MathUtils.lerp(laneBase, targetS.raceOffset, cornerBlend);
+
+    if (ai.attackCar === ahead && ahead) {
+      const side = ai.attackSide || 1;
+      const maxEdge = TRACK_HALF_WIDTH - 1.05;
+      let attackLat;
+      if (diving || (cornerAhead && cornerDist < 75)) {
+        attackLat = side * maxEdge;
+        if ((attackLat - aheadLat) * side < 2.3) attackLat = aheadLat + side * 2.3;
+      } else {
+        attackLat = aheadLat + side * 2.9;
+      }
+      attackLat = THREE.MathUtils.clamp(attackLat, -maxEdge, maxEdge);
+      const blend = THREE.MathUtils.clamp((34 - aheadGapM) / 16, 0, 1);
+      desiredLat = THREE.MathUtils.lerp(desiredLat, attackLat, blend);
+    } else if (ai.defendTimer > 0 && cornerAhead) {
+      const maxEdge = TRACK_HALF_WIDTH - 1.1;
+      desiredLat = THREE.MathUtils.lerp(desiredLat, ai.defendSide * maxEdge, 0.85);
     }
 
-    const apexOffset = THREE.MathUtils.clamp(nearest.sample.curvature * 14.5, -6.8, 6.8);
-    const cornerFactor = THREE.MathUtils.clamp(maxCurveAhead * 3.8, 0, 1.0);
-
-    // --- AGGRESSIVE DEFENDING AI: Squeeze the inside line when challenged ---
-    let defensiveOffset = 0;
-    if (cornerFactor > 0.15) {
-      // Find cars closely behind attempting an overtake (distance 3m to 25m)
-      const aiBackX = -Math.sin(ai.yaw);
-      const aiBackZ = -Math.cos(ai.yaw);
-      allRacers.forEach(chaser => {
-        if (chaser === ai) return;
-        const cdx = chaser.x - ai.x;
-        const cdz = chaser.z - ai.z;
-        const distToChaser = Math.hypot(cdx, cdz);
-        const behindDot = cdx * aiBackX + cdz * aiBackZ;
-        
-        // If chaser is directly behind within 24 meters and closing in
-        if (behindDot > 2.0 && distToChaser < 24) {
-          // Inside line direction depends on curve curvature
-          const insideDirection = Math.sign(nearest.sample.curvature || 1);
-          // Defend the inside by shifting lateral positioning towards apex
-          defensiveOffset = insideDirection * (2.8 * aiSkillMultiplier);
+    // Wheel-to-wheel: if a car is alongside, leave it a car width. Never steer into it.
+    let leftBlocked = false, rightBlocked = false;
+    for (const o of alongside) {
+      if (Math.abs(desiredLat - o.lat) < 2.6) {
+        const away = Math.sign(desiredLat - o.lat) || (latOff >= o.lat ? 1 : -1);
+        if (away > 0) {
+          if (!rightBlocked) desiredLat = o.lat + 2.7;
+          rightBlocked = true;
+        } else {
+          if (!leftBlocked) desiredLat = o.lat - 2.7;
+          leftBlocked = true;
         }
-      });
+      }
+    }
+    desiredLat = THREE.MathUtils.clamp(desiredLat, -(TRACK_HALF_WIDTH - 1.0), TRACK_HALF_WIDTH - 1.0);
+    ai.targetLat = THREE.MathUtils.lerp(ai.targetLat, desiredLat, THREE.MathUtils.clamp(dt * 4.0, 0, 1));
+
+    // ---------- Speed profile: corner limit from the shared physics ----------
+    const aeroArea = 1.85 + ai.wingLevel * 0.32;
+    const compoundGrip = COMPOUND_GRIP[ai.compound] || 1.0;
+    const decelBase = diving ? AI_TUNE.diveBrakeDecel : AI_TUNE.brakeDecel;
+    const dfScaleNow = 1.0 + Math.min(0.85, 0.5 * 1.225 * aeroArea * speedMs * speedMs / 9500);
+    const brakeDecel = decelBase * Math.min(1.45, dfScaleNow);
+
+    let allowedSpeedNow = 999;
+    const horizonM = Math.max(45, (speedMs * speedMs) / (2 * brakeDecel) + 35);
+    const speedScan = Math.min(TRACK_SAMPLES - 1, Math.round(horizonM / ds));
+    for (let k = 1; k <= speedScan; k++) {
+      const kappaK = trackSamples[(nearest.index + k) % TRACK_SAMPLES].kappa;
+      if (kappaK < 1e-5) continue;
+      let vCorner = 55;
+      for (let it = 0; it < 3; it++) {
+        const df = 0.5 * 1.225 * aeroArea * vCorner * vCorner;
+        const gripScale = (1.0 + Math.min(0.85, df / 9500)) * compoundGrip;
+        vCorner = Math.sqrt(LAT_GRIP_ACCEL_BASE * gripScale * commit * AI_TUNE.cornerGrip / kappaK);
+      }
+      const d = Math.max(0, k * ds - 1.5);
+      const vAllowed = Math.sqrt(vCorner * vCorner + 2 * brakeDecel * d);
+      if (vAllowed < allowedSpeedNow) allowedSpeedNow = vAllowed;
     }
 
-    const baselineLateral = THREE.MathUtils.lerp(ai.lanePref, apexOffset, cornerFactor * 0.85);
-    const desiredLateral = THREE.MathUtils.clamp(baselineLateral + defensiveOffset, -7.0, 7.0);
+    let wantThrottle = 1.0;
+    let wantBrake = 0.0;
+    if (speedMs > allowedSpeedNow + 0.35) {
+      wantBrake = THREE.MathUtils.clamp((speedMs - allowedSpeedNow) / 4.5, 0.3, 1.0);
+      wantThrottle = 0.0;
+    } else if (speedMs > allowedSpeedNow - 1.2 && cornerAhead && cornerDist < 90) {
+      wantThrottle = 0.45; // settle the car before turn-in
+    }
+    // Recover after a hit or a big slide: ease off and let steering catch the car
+    const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
+    if (yawError && !diving) {
+      wantThrottle = Math.min(wantThrottle, 0.55);
+    }
+    ai.throttle = THREE.MathUtils.lerp(ai.throttle, wantThrottle, dt * 14);
+    ai.brake = THREE.MathUtils.lerp(ai.brake, wantBrake, dt * 16);
+    ai.handbrake = false;
 
-    const lookaheadSamples = isStraight ? Math.max(24, Math.round(speedMs * 0.55)) : Math.max(11, Math.round(speedMs * 0.28));
-    const targetIdx = (nearest.index + lookaheadSamples) % TRACK_SAMPLES;
-    const targetPt = trackSamples[targetIdx].pt.clone().addScaledVector(trackSamples[targetIdx].right, desiredLateral);
+    // ---------- Pure-pursuit steering (same steering lock as the player) ----------
+    const targetPtX = targetS.pt.x + targetS.right.x * ai.targetLat;
+    const targetPtZ = targetS.pt.z + targetS.right.z * ai.targetLat;
+    const dxT = targetPtX - ai.x;
+    const dzT = targetPtZ - ai.z;
+    const cosYaw = Math.cos(ai.yaw);
+    const sinYaw = Math.sin(ai.yaw);
+    const localX = dxT * cosYaw - dzT * sinYaw;
+    const localZ = dxT * sinYaw + dzT * cosYaw;
+    const alpha = Math.atan2(localX, Math.max(2.0, localZ));
+    const lookActual = Math.max(4.0, Math.hypot(dxT, dzT));
+    const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1));
+    let targetSteer = Math.atan2(2 * ai.wheelbase * Math.sin(alpha), lookActual);
+    targetSteer = THREE.MathUtils.clamp(targetSteer, -maxSteerRad, maxSteerRad);
+    ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 13);
 
-    const dx = targetPt.x - ai.x;
-    const dz = targetPt.z - ai.z;
-    const desiredYaw = Math.atan2(dx, dz);
-    const headingError = Math.atan2(Math.sin(desiredYaw - ai.yaw), Math.cos(desiredYaw - ai.yaw));
-
-    const maxSteer = THREE.MathUtils.lerp(0.64, isStraight ? 0.08 : 0.24, THREE.MathUtils.clamp(speedMs / 68, 0, 1));
-    const targetSteer = THREE.MathUtils.clamp(headingError * 1.5, -maxSteer, maxSteer);
-    ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * (isStraight ? 9 : 15));
-
+    // ---------- DRS / ERS ----------
     let inDrsZone = false;
     for (let zIdx = 0; zIdx < zones.length; zIdx++) {
       const z = zones[zIdx];
       const inThis = (z.start > z.end) ? (ai.progressT >= z.start || ai.progressT <= z.end) : (ai.progressT >= z.start && ai.progressT <= z.end);
       if (inThis) { inDrsZone = true; break; }
     }
-
-    let gapToCarAheadSec = Infinity;
-    const aiFwdX = Math.sin(ai.yaw);
-    const aiFwdZ = Math.cos(ai.yaw);
-
-    allRacers.forEach(other => {
-      if (other === ai) return;
-      const odx = other.x - ai.x;
-      const odz = other.z - ai.z;
-      const fwdDot = odx * aiFwdX + odz * aiFwdZ;
-      const directDist = Math.hypot(odx, odz);
-      if (fwdDot > 0.5 && directDist < 120) {
-        const gapSec = directDist / Math.max(speedMs, 25);
-        if (gapSec < gapToCarAheadSec) gapToCarAheadSec = gapSec;
-      }
-    });
-
+    const gapToCarAheadSec = ahead ? aheadGapM / Math.max(speedMs, 20) : Infinity;
     if (inDrsZone && gapToCarAheadSec <= 1.000 && ai.brake < 0.05 && speedMs > 32) {
       ai.drsActive = true;
     } else {
       ai.drsActive = false;
     }
-
     if (ai.brake > 0.08) {
       ai.ersBattery = Math.min(100, (ai.ersBattery || 100) + ai.brake * 36 * dt);
     }
     ai.ersCooldown = (ai.ersCooldown || 0) - dt;
     const wantErs = (ai.throttle > 0.8 && (ai.ersBattery || 100) > 8) &&
-      ((ai.drsActive) || (gapToCarAheadSec <= 1.2) || (speedMs > 30 && speedMs < 68 && ai.ersCooldown <= 0));
-
+      (ai.drsActive || ai.attackCar !== null || gapToCarAheadSec <= 1.3 || (speedMs > 30 && speedMs < 68 && ai.ersCooldown <= 0));
     if (wantErs && (ai.ersBattery || 100) > 0.5) {
       ai.ersActive = true;
       ai.ersBattery = Math.max(0, ai.ersBattery - 18 * dt);
@@ -1650,63 +1771,35 @@ function stepAiPhysics(dt) {
       ai.ersActive = false;
     }
 
-    const sinY = Math.sin(ai.yaw);
-    const cosY = Math.cos(ai.yaw);
-    const vLong = ai.vx * sinY + ai.vz * cosY;
-    const vLat  = ai.vx * cosY - ai.vz * sinY;
-
-    const drsDragMult = ai.drsActive ? 0.45 : 1.0;
-    const drsBoost = (ai.drsActive && speedMs > 36) ? 1700 : 0;
-    const ersBoost = ai.ersActive ? 3900 : 0;
-
-    const driveForce = (ai.throttle * 13200 + drsBoost + ersBoost) * ai.paceFactor;
-    const brakeForce = ai.brake * 23000;
-    const dragForce  = 0.44 * drsDragMult * vLong * Math.abs(vLong);
-
-    const denom = Math.max(Math.abs(vLong), 2.5);
-    const slipF = Math.atan2(vLat + 1.36 * ai.yawRate, denom) - ai.steerAngle;
-    const slipR = Math.atan2(vLat - 1.44 * ai.yawRate, denom);
-
-    const cornerStiff = 20000 * ai.paceFactor;
-    const fLatF = -Math.sin(1.3 * Math.atan(8.8 * slipF)) * cornerStiff;
-    const fLatR = -Math.sin(1.3 * Math.atan(9.0 * slipR)) * cornerStiff * 1.15;
-
-    const brakeVecLong = speedMs > 0.3 ? -(vLong / speedMs) * brakeForce : 0;
-    const brakeVecLat  = speedMs > 0.3 ? -(vLat  / speedMs) * brakeForce * 1.2 : 0;
-
-    const totalLongF = driveForce + brakeVecLong - dragForce - vLong * 20;
-    const totalLatF  = fLatF * Math.cos(ai.steerAngle) + fLatR + brakeVecLat;
-
-    const kinematicYawRate = (vLong / 2.75) * Math.tan(ai.steerAngle);
-    const dynamicYawAccel  = (1.36 * fLatF - 1.44 * fLatR - ai.yawRate * 2700) / 2150;
-    const blend = THREE.MathUtils.clamp(speedMs / 14, 0, 1);
-    ai.yawRate = THREE.MathUtils.lerp(kinematicYawRate, ai.yawRate + dynamicYawAccel * dt, blend);
-
-    const axW = (totalLongF * sinY + totalLatF * cosY) / 1250;
-    const azW = (totalLongF * cosY - totalLatF * sinY) / 1250;
-
-    ai.vx += axW * dt;
-    ai.vz += azW * dt;
-    ai.x  += ai.vx * dt;
-    ai.z  += ai.vz * dt;
-    ai.yaw += ai.yawRate * dt;
+    // ---------- Shared physics step (identical to player) ----------
+    stepCarDynamics(ai, dt);
 
     const wallCheck = findNearestTrackSample(ai.x, ai.z, ai.lastTrackIdx).sample;
-    const wallRel = new THREE.Vector3(ai.x - wallCheck.pt.x, 0, ai.z - wallCheck.pt.z);
-    const latWall = wallRel.dot(wallCheck.right);
+    const wallRelX = ai.x - wallCheck.pt.x;
+    const wallRelZ = ai.z - wallCheck.pt.z;
+    const latWall = wallRelX * wallCheck.right.x + wallRelZ * wallCheck.right.z;
     const maxBarrier = WALL_OFFSET - 1.5;
 
+    // Gravel / runoff slows the car just like the player's car
+    const offLimit = TRACK_HALF_WIDTH + KERB_WIDTH + 0.3;
+    if (Math.abs(latWall) > offLimit && Math.abs(latWall) <= maxBarrier) {
+      const gravelBrake = Math.min(1.0, (Math.abs(latWall) - (TRACK_HALF_WIDTH + KERB_WIDTH)) / 2.5);
+      ai.vx *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
+      ai.vz *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
+    }
+
     if (Math.abs(latWall) > maxBarrier) {
-      const safe = wallCheck.pt.clone().addScaledVector(wallCheck.right, Math.sign(latWall) * maxBarrier);
+      const safe = wallCheck.pt.clone().addScaledVector(wallCheck.right, Math.sign(latWall) * (maxBarrier - 0.05));
       ai.x = safe.x;
       ai.z = safe.z;
       const trackYaw = Math.atan2(wallCheck.tan.x, wallCheck.tan.z);
-      ai.yaw = THREE.MathUtils.lerp(ai.yaw, trackYaw, 0.25);
-      ai.vx *= 0.88;
-      ai.vz *= 0.88;
+      ai.yaw = THREE.MathUtils.lerp(ai.yaw, trackYaw, 0.2);
+      ai.vx *= 0.8;
+      ai.vz *= 0.8;
+      ai.yawRate *= 0.5;
     }
 
-    ai.wheelRot += (vLong / 0.35) * dt;
+    ai.wheelRot += ((ai.vx * Math.sin(ai.yaw) + ai.vz * Math.cos(ai.yaw)) / 0.35) * dt;
     ai.visual.root.position.set(ai.x, wallCheck.pt.y, ai.z);
     ai.visual.root.rotation.y = ai.yaw;
     ai.visual.brakeLightMat.color.setHex(ai.brake > 0.05 ? 0xff1122 : 0x440000);
@@ -1733,6 +1826,7 @@ function stepAiPhysics(dt) {
     });
   });
 
+  // ---------- Two-body contact physics (both cars move; mass and momentum matter) ----------
   const allCars = [car, ...aiCars];
   for (let i = 0; i < allCars.length; i++) {
     for (let j = i + 1; j < allCars.length; j++) {
@@ -1741,25 +1835,29 @@ function stepAiPhysics(dt) {
       const dx = A.x - B.x;
       const dz = A.z - B.z;
       const dist = Math.hypot(dx, dz);
-      const minDist = 2.65;
+      const minDist = 2.7;
       if (dist < minDist && dist > 0.01) {
         const nx = dx / dist;
         const nz = dz / dist;
-        const overlap = (minDist - dist) * 0.5;
-        A.x += nx * overlap;
-        A.z += nz * overlap;
-        B.x -= nx * overlap;
-        B.z -= nz * overlap;
+        const overlap = minDist - dist;
+        const invA = 1 / (A.mass || 1250);
+        const invB = 1 / (B.mass || 1250);
+        const invSum = invA + invB;
+
+        A.x += nx * overlap * (invA / invSum);
+        A.z += nz * overlap * (invA / invSum);
+        B.x -= nx * overlap * (invB / invSum);
+        B.z -= nz * overlap * (invB / invSum);
 
         const rvx = A.vx - B.vx;
         const rvz = A.vz - B.vz;
         const sepVel = rvx * nx + rvz * nz;
         if (sepVel < 0) {
-          const impulse = -sepVel * 0.65;
-          A.vx += nx * impulse;
-          A.vz += nz * impulse;
-          B.vx -= nx * impulse;
-          B.vz -= nz * impulse;
+          const impulse = -(1.25 * sepVel) / invSum;
+          A.vx += nx * impulse * invA;
+          A.vz += nz * impulse * invA;
+          B.vx -= nx * impulse * invB;
+          B.vz -= nz * impulse * invB;
         }
       }
     }
@@ -2231,6 +2329,77 @@ function triggerChequeredFlag() {
 
 }
 
+// --- SHARED VEHICLE PHYSICS (PLAYER + AI USE THE SAME MODEL) ---
+const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
+const LAT_GRIP_ACCEL_BASE = (17500 + 18500 * 1.1) * 0.891 / 1250; // m/s^2 at grip multiplier 1.0
+// AI driver calibration: how much of the physical grip it uses for corner speed and braking
+const AI_TUNE = { cornerGrip: 0.75, brakeDecel: 15.4, diveBrakeDecel: 12.2 };
+
+function carGripState(c, speedMs) {
+  const drsDownforceMultiplier = c.drsActive ? 0.65 : 1.0;
+  const aeroBase = (1.85 + c.wingLevel * 0.32) * drsDownforceMultiplier;
+  const downforceN = 0.5 * 1.225 * aeroBase * speedMs * speedMs;
+  const compoundGrip = COMPOUND_GRIP[c.compound] || 1.0;
+  const downforceGripScale = 1.0 + Math.min(0.85, downforceN / 9500);
+  return { downforceN, downforceGripScale, totalGripMult: compoundGrip * downforceGripScale };
+}
+
+// Integrates one physics step from throttle/brake/steer/handbrake/DRS/ERS state.
+// Mutates c.x, c.z, c.yaw, c.vx, c.vz, c.yawRate. Returns telemetry.
+function stepCarDynamics(c, dt) {
+  const sinY = Math.sin(c.yaw);
+  const cosY = Math.cos(c.yaw);
+  const speedMs = Math.hypot(c.vx, c.vz);
+  const vLong = c.vx * sinY + c.vz * cosY;
+  const vLat  = c.vx * cosY - c.vz * sinY;
+
+  const grip = carGripState(c, speedMs);
+  c.downforceN = grip.downforceN;
+
+  const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
+  const dragForce = 0.5 * 1.225 * (0.68 + c.wingLevel * 0.04) * drsDragMultiplier * vLong * Math.abs(vLong);
+  const drsMomentumPush = (c.drsActive && speedMs > 38 && c.throttle > 0.8) ? 1800 : 0;
+  const ersPush = (c.ersActive && c.throttle > 0.1 && c.ersBattery > 0) ? 7600 : 0;
+  const basePower = (c.engineAlive === false) ? 0 : (0.35 + 0.65 * ((c.damageHealth === undefined ? 100 : c.damageHealth) / 100));
+  const driveForce = (c.throttle * 12800 + drsMomentumPush + ersPush) * basePower;
+  const brakeForce = c.brake * 22000 * Math.min(1.45, grip.downforceGripScale);
+
+  const denom = Math.max(Math.abs(vLong), 2.5);
+  const slipAngleF = Math.atan2(vLat + c.cgFront * c.yawRate, denom) - c.steerAngle;
+  const slipAngleR = Math.atan2(vLat - c.cgRear  * c.yawRate, denom);
+  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500 * grip.totalGripMult;
+  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * grip.totalGripMult * (c.handbrake ? 0.35 : 1.1);
+
+  const brakeVecLong = speedMs > 0.3 ? -(vLong / speedMs) * brakeForce : 0;
+  const brakeVecLat  = speedMs > 0.3 ? -(vLat  / speedMs) * brakeForce * 1.3 : 0;
+
+  const totalLongForce = driveForce + brakeVecLong - dragForce - vLong * 20;
+  const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR + brakeVecLat;
+
+  const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
+  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 2600) / c.inertia;
+  const speedBlend = THREE.MathUtils.clamp((speedMs - 3.0) / 14.0, 0, 1);
+  c.yawRate = THREE.MathUtils.lerp(ackermannYawRate, c.yawRate + dynamicYawAccel * dt, speedBlend);
+
+  const axWorld = (totalLongForce * sinY + totalLatForce * cosY) / c.mass;
+  const azWorld = (totalLongForce * cosY - totalLatForce * sinY) / c.mass;
+  c.vx += axWorld * dt;
+  c.vz += azWorld * dt;
+
+  if (speedMs > 0.2 && speedMs < 14.0 && !c.handbrake) {
+    const align = (1.0 - speedMs / 14.0) * 10.0 * dt;
+    const forwardSign = vLong >= -0.1 ? 1 : -1;
+    c.vx = THREE.MathUtils.lerp(c.vx, Math.sin(c.yaw) * speedMs * forwardSign, align);
+    c.vz = THREE.MathUtils.lerp(c.vz, Math.cos(c.yaw) * speedMs * forwardSign, align);
+  }
+
+  c.x += c.vx * dt;
+  c.z += c.vz * dt;
+  c.yaw += c.yawRate * dt;
+
+  return { speedMs, vLong, vLat, slipAngleF, slipAngleR, downforceN: grip.downforceN };
+}
+
 function stepPlayerPhysics(dt) {
   const wantThrottle = (keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0;
   const wantBrake    = (keys['KeyS'] || keys['ArrowDown'] || touchState.brake) ? 1 : 0;
@@ -2276,14 +2445,6 @@ function stepPlayerPhysics(dt) {
   const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1)) * car.steerLockScale;
   car.steerAngle = THREE.MathUtils.lerp(car.steerAngle, steerInput * maxSteerRad, dt * 14);
 
-  const drsDragMultiplier = car.drsActive ? 0.45 : 1.0;
-  const drsDownforceMultiplier = car.drsActive ? 0.65 : 1.0;
-  const aeroBase = (1.85 + car.wingLevel * 0.32) * drsDownforceMultiplier;
-  car.downforceN = 0.5 * 1.225 * aeroBase * speedMs * speedMs;
-
-  const dragForce = 0.5 * 1.225 * (0.68 + car.wingLevel * 0.04) * drsDragMultiplier * vLong * Math.abs(vLong);
-  const drsMomentumPush = (car.drsActive && speedMs > 38 && car.throttle > 0.8) ? 1800 : 0;
-
   if (!car.engineAlive) {
     car.rpm = THREE.MathUtils.lerp(car.rpm, 0, dt * 6);
     car.gear = 0;
@@ -2293,53 +2454,10 @@ function stepPlayerPhysics(dt) {
     car.gear = speedMs < 12 ? 1 : speedMs < 24 ? 2 : speedMs < 38 ? 3 : speedMs < 52 ? 4 : speedMs < 66 ? 5 : 6;
   }
 
-  const powerFactor = car.engineAlive ? (0.35 + 0.65 * (car.damageHealth / 100)) : 0;
-  // 2026-style 350kW MGU-K (+470 BHP) since no MGU-H
-  const ersPush = (car.ersActive && car.throttle > 0.1 && car.ersBattery > 0) ? 7600 : 0;
-  const driveForce = (car.throttle * 12800 + drsMomentumPush + ersPush) * powerFactor;
-
-  // Aerodynamic Downforce + Compound Grip Scaling (more speed = more vertical load = more cornering & braking grip)
-  const compoundGripMap = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
-  const compoundGrip = compoundGripMap[car.compound] || 1.0;
-  const downforceGripScale = 1.0 + Math.min(0.85, car.downforceN / 9500);
-  const totalGripMult = compoundGrip * downforceGripScale;
-
-  const brakeForce = car.brake * 22000 * Math.min(1.45, downforceGripScale);
-
-  const denom = Math.max(Math.abs(vLong), 2.5);
-  const slipAngleF = Math.atan2(vLat + car.cgFront * car.yawRate, denom) - car.steerAngle;
-  const slipAngleR = Math.atan2(vLat - car.cgRear  * car.yawRate, denom);
-
-  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500 * totalGripMult;
-  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * totalGripMult * (car.handbrake ? 0.35 : 1.1);
-
-  const brakeVecLong = speedMs > 0.3 ? -(vLong / speedMs) * brakeForce : 0;
-  const brakeVecLat  = speedMs > 0.3 ? -(vLat  / speedMs) * brakeForce * 1.3 : 0;
-
-  const totalLongForce = driveForce + brakeVecLong - dragForce - vLong * 20;
-  const totalLatForce  = fLatF * Math.cos(car.steerAngle) + fLatR + brakeVecLat;
-
-  const ackermannYawRate = (vLong / car.wheelbase) * Math.tan(car.steerAngle);
-  const dynamicYawAccel  = (car.cgFront * fLatF - car.cgRear * fLatR - car.yawRate * 2600) / car.inertia;
-  const speedBlend = THREE.MathUtils.clamp((speedMs - 3.0) / 14.0, 0, 1);
-  car.yawRate = THREE.MathUtils.lerp(ackermannYawRate, car.yawRate + dynamicYawAccel * dt, speedBlend);
-
-  const axWorld = (totalLongForce * sinY + totalLatForce * cosY) / car.mass;
-  const azWorld = (totalLongForce * cosY - totalLatForce * sinY) / car.mass;
-
-  car.vx += axWorld * dt;
-  car.vz += azWorld * dt;
-
-  if (speedMs > 0.2 && speedMs < 14.0 && !car.handbrake) {
-    const align = (1.0 - speedMs / 14.0) * 10.0 * dt;
-    const forwardSign = vLong >= -0.1 ? 1 : -1;
-    car.vx = THREE.MathUtils.lerp(car.vx, Math.sin(car.yaw) * speedMs * forwardSign, align);
-    car.vz = THREE.MathUtils.lerp(car.vz, Math.cos(car.yaw) * speedMs * forwardSign, align);
-  }
-
-  car.x += car.vx * dt;
-  car.z += car.vz * dt;
-  car.yaw += car.yawRate * dt;
+  // Player and AI share the exact same vehicle dynamics model.
+  const dyn = stepCarDynamics(car, dt);
+  const slipAngleF = dyn.slipAngleF;
+  const slipAngleR = dyn.slipAngleR;
   car.y = THREE.MathUtils.lerp(car.y || 0, nearest.sample.pt.y, dt * 18);
 
   const rel = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
