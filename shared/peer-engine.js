@@ -1,6 +1,12 @@
 /**
  * Shared P2P Network Engine powered by PeerJS (WebRTC DataChannels)
  * Zero external servers, 100% free, client-side only.
+ *
+ * Fixes:
+ * - Explicit STUN servers so connections work across different networks more often.
+ * - Host retries with a fresh room code if the ID is already taken, and keeps
+ *   listening for connections after the retry.
+ * - Connection cleanup so the host can accept a new opponent after a disconnect.
  */
 class PeerEngine {
   constructor(options = {}) {
@@ -15,6 +21,27 @@ class PeerEngine {
     this.isHost = false;
     this.peerId = null;
     this.roomId = null;
+    this.rawRoomCode = null;
+    this._retriedId = false;
+    this._unloadHandler = () => this.destroy();
+    window.addEventListener('beforeunload', this._unloadHandler);
+  }
+
+  _peerConfig() {
+    return {
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:global.stun.twilio.com:3478' }
+        ]
+      }
+    };
+  }
+
+  _makePeer(id) {
+    const opts = Object.assign({ debug: 1 }, this._peerConfig());
+    return id ? new Peer(id, opts) : new Peer(opts);
   }
 
   // Generate random room code
@@ -29,93 +56,145 @@ class PeerEngine {
 
   initHost(customCode) {
     this.isHost = true;
-    const rawCode = (customCode && customCode.trim()) ? customCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '') : this.generateRoomCode();
-    this.roomId = `${this.gamePrefix}-${rawCode}`;
+    this._retriedId = false;
+    const rawCode = (customCode && customCode.trim())
+      ? customCode.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+      : this.generateRoomCode();
+    this.rawRoomCode = rawCode || this.generateRoomCode();
+    this.roomId = `${this.gamePrefix}-${this.rawRoomCode}`;
 
-    this.onStatus(`Initializing Host room: ${rawCode.toUpperCase()}...`);
+    this.onStatus(`Initializing Host room: ${this.rawRoomCode.toUpperCase()}...`);
+    this._createHostPeer();
+    return this.rawRoomCode;
+  }
 
-    this.peer = new Peer(this.roomId, {
-      debug: 1
-    });
+  _createHostPeer() {
+    if (this.peer) {
+      try { this.peer.destroy(); } catch (e) {}
+      this.peer = null;
+    }
 
-    this.peer.on('open', (id) => {
+    const peer = this._makePeer(this.roomId);
+    this.peer = peer;
+
+    peer.on('open', (id) => {
       this.peerId = id;
-      this.onStatus(`Host ready! Room code: ${rawCode.toUpperCase()}`);
+      this.onStatus(`Host ready! Room code: ${this.rawRoomCode.toUpperCase()}`);
     });
 
-    this.peer.on('connection', (connection) => {
+    peer.on('connection', (connection) => {
       if (this.conn && this.conn.open) {
-        connection.close(); // Only 1-on-1 for 2-player board games
+        try { connection.close(); } catch (e) {}
         return;
       }
       this.conn = connection;
-      this._setupConnListeners();
+      this._setupConnListeners(connection);
     });
 
-    this.peer.on('error', (err) => {
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
+      this.onStatus('Network dropped. Reconnecting...');
+      try { peer.reconnect(); } catch (e) {}
+    });
+
+    peer.on('error', (err) => {
+      if (this.peer !== peer) return;
       console.error('Peer error:', err);
-      this.onStatus(`Connection error: ${err.type || err.message}`);
+      if (err.type === 'unavailable-id' && !this._retriedId) {
+        this._retriedId = true;
+        const fallbackCode = `${this.rawRoomCode}-${Math.floor(10 + Math.random() * 89)}`;
+        this.rawRoomCode = fallbackCode;
+        this.roomId = `${this.gamePrefix}-${fallbackCode}`;
+        this.onStatus(`Room code in use. New code: ${fallbackCode.toUpperCase()}`);
+        const shareInput = document.getElementById('shareLinkInput');
+        if (shareInput) {
+          shareInput.value = `${window.location.origin}${window.location.pathname}?room=${fallbackCode}`;
+        }
+        this._createHostPeer();
+      } else {
+        this.onStatus(`Connection error: ${err.type || err.message}`);
+      }
     });
-
-    return rawCode;
   }
 
   initJoin(roomCode) {
     this.isHost = false;
-    const cleanCode = roomCode.trim().toLowerCase();
-    this.roomId = cleanCode.startsWith(this.gamePrefix) ? cleanCode : `${this.gamePrefix}-${cleanCode}`;
+    const cleanCode = String(roomCode || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+    this.rawRoomCode = cleanCode;
+    this.roomId = cleanCode.startsWith(this.gamePrefix + '-') ? cleanCode : `${this.gamePrefix}-${cleanCode}`;
 
     this.onStatus(`Connecting to room ${cleanCode.toUpperCase()}...`);
 
-    this.peer = new Peer({
-      debug: 1
-    });
+    if (this.peer) {
+      try { this.peer.destroy(); } catch (e) {}
+    }
+    const peer = this._makePeer(null);
+    this.peer = peer;
 
-    this.peer.on('open', (id) => {
+    peer.on('open', (id) => {
+      if (this.peer !== peer) return;
       this.peerId = id;
-      const connection = this.peer.connect(this.roomId, {
-        reliable: true
-      });
+      const connection = peer.connect(this.roomId, { reliable: true });
       this.conn = connection;
-      this._setupConnListeners();
+      this._setupConnListeners(connection);
     });
 
-    this.peer.on('error', (err) => {
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
+      try { peer.reconnect(); } catch (e) {}
+    });
+
+    peer.on('error', (err) => {
       console.error('Peer error:', err);
-      this.onStatus(`Connection error: ${err.type || err.message}`);
+      if (err.type === 'peer-unavailable') {
+        this.onStatus(`Room not found! Check the code "${cleanCode.toUpperCase()}" or host connection.`);
+      } else {
+        this.onStatus(`Connection error: ${err.type || err.message}`);
+      }
     });
   }
 
-  _setupConnListeners() {
-    this.conn.on('open', () => {
-      this.onStatus(`Connected to opponent!`);
+  _setupConnListeners(conn) {
+    if (!conn) return;
+    conn.on('open', () => {
+      if (this.conn !== conn) return;
+      this.onStatus('Connected to opponent!');
       this.onConnected({ isHost: this.isHost });
     });
 
-    this.conn.on('data', (data) => {
+    conn.on('data', (data) => {
+      if (this.conn !== conn) return;
       this.onData(data);
     });
 
-    this.conn.on('close', () => {
-      this.onStatus(`Opponent disconnected.`);
+    conn.on('close', () => {
+      if (this.conn === conn) this.conn = null;
+      this.onStatus('Opponent disconnected.');
       this.onDisconnected();
     });
 
-    this.conn.on('error', (err) => {
+    conn.on('error', (err) => {
       console.error('Conn error:', err);
-      this.onStatus(`Data error occurred.`);
+      this.onStatus('Data error occurred.');
     });
   }
 
   send(data) {
     if (this.conn && this.conn.open) {
-      this.conn.send(data);
+      try { this.conn.send(data); } catch (e) {}
     }
   }
 
   destroy() {
-    if (this.conn) this.conn.close();
-    if (this.peer) this.peer.destroy();
+    if (this._unloadHandler) {
+      window.removeEventListener('beforeunload', this._unloadHandler);
+    }
+    if (this.conn) {
+      try { this.conn.close(); } catch (e) {}
+    }
+    if (this.peer) {
+      try { this.peer.destroy(); } catch (e) {}
+    }
   }
 }
 

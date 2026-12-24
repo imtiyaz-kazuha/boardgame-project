@@ -285,6 +285,20 @@ createRoomForm.addEventListener('submit', (e) => {
   createRoomAsHost(cleanName, size, komi);
 });
 
+// PeerJS helper: explicit STUN servers help rooms connect across different networks.
+function makeGoPeer(id) {
+  const opts = {
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:global.stun.twilio.com:3478' }
+      ]
+    }
+  };
+  return id ? new Peer(id, opts) : new Peer(opts);
+}
+
 function createRoomAsHost(roomName, size, komi) {
   currentRoomName = roomName;
   isHost = true;
@@ -296,7 +310,7 @@ function createRoomAsHost(roomName, size, komi) {
 
   const peerId = PEER_PREFIX + roomName;
   if (peer) peer.destroy();
-  peer = new Peer(peerId);
+  peer = makeGoPeer(peerId);
 
   waitingRoomNameEl.textContent = roomName;
   const joinUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomName)}`;
@@ -319,6 +333,10 @@ function createRoomAsHost(roomName, size, komi) {
   });
 
   peer.on('connection', (incomingConn) => {
+    if (conn && conn.open) {
+      try { incomingConn.close(); } catch (e) {}
+      return;
+    }
     conn = incomingConn;
     setupPeerEvents();
 
@@ -351,7 +369,7 @@ function joinRoomAsGuest(roomName) {
   myRole = WHITE;
 
   if (peer) peer.destroy();
-  peer = new Peer();
+  peer = makeGoPeer(null);
 
   peer.on('open', () => {
     const targetPeerId = PEER_PREFIX + roomName;

@@ -137,3 +137,83 @@ body {
   position: relative;
   z-index: 1;
 }
+
+/* =====================================================================
+   Flashy layer — animated ambience, gradient hero, button shine.
+   Kept cheap: transform/opacity only, and off for reduced motion / phones.
+   ===================================================================== */
+@keyframes glowDriftA {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(90px, 60px, 0) scale(1.12); }
+}
+@keyframes glowDriftB {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(-80px, -50px, 0) scale(1.1); }
+}
+@keyframes heroGradient {
+  from { background-position: 0% 50%; }
+  to   { background-position: 200% 50%; }
+}
+
+@media (min-width: 1024px) {
+  body {
+    background-image:
+      radial-gradient(700px 400px at 18% 8%, rgba(56, 189, 248, 0.10), transparent 70%),
+      radial-gradient(700px 400px at 82% 92%, rgba(168, 85, 247, 0.10), transparent 70%);
+    background-attachment: fixed;
+  }
+  .glow-1 { animation: glowDriftA 26s ease-in-out infinite alternate; }
+  .glow-2 { animation: glowDriftB 32s ease-in-out infinite alternate; }
+  .glow-1, .glow-2 { opacity: 0.16; }
+}
+
+.hero h1 {
+  background-image: linear-gradient(90deg, #ffffff 0%, #7dd3fc 22%, #c084fc 45%, #fde68a 68%, #ffffff 100%) !important;
+  background-size: 200% 100% !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  -webkit-text-fill-color: transparent !important;
+  animation: heroGradient 10s linear infinite;
+}
+
+/* Shine sweep on primary buttons */
+.btn-primary, .btn-accent {
+  position: relative;
+  overflow: hidden;
+}
+.btn-primary::after, .btn-accent::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -130%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: skewX(-18deg);
+  transition: left 0.55s ease;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .btn-primary:hover::after, .btn-accent:hover::after { left: 140%; }
+}
+
+/* Card hover glow */
+@media (hover: hover) {
+  .game-card:hover {
+    border-color: rgba(125, 211, 252, 0.35) !important;
+    box-shadow: 0 14px 38px rgba(2, 6, 23, 0.6), 0 0 0 1px rgba(125, 211, 252, 0.12), 0 0 28px rgba(56, 189, 248, 0.12) !important;
+  }
+}
+
+/* Focus ring for keyboard users */
+:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-glow, .hero h1, .btn-primary::after, .btn-accent::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

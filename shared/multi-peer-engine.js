@@ -2,6 +2,12 @@
  * Multi-Peer Network Engine powered by PeerJS (WebRTC DataChannels)
  * Supports 1 to 6 players star-topology (Host manages connections & broadcasts).
  * 100% serverless, zero-cost.
+ *
+ * Fixes:
+ * - Explicit STUN servers so rooms connect across different networks more often.
+ * - Host retries with a fresh room code when the ID is taken (and keeps listeners).
+ * - Player slots are stable (never re-numbered mid-game on disconnect).
+ * - onPlayerJoined fires once per client, when its name is known.
  */
 class MultiPeerEngine {
   constructor(options = {}) {
@@ -24,12 +30,30 @@ class MultiPeerEngine {
     this.rawRoomCode = null;
     this.myPlayerIndex = 0;
     this.myName = 'Player';
+    this._retriedId = false;
 
     // Window unload listener to cleanly release PeerJS session
     this._unloadHandler = () => {
       this.destroy();
     };
     window.addEventListener('beforeunload', this._unloadHandler);
+  }
+
+  _peerConfig() {
+    return {
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:global.stun.twilio.com:3478' }
+        ]
+      }
+    };
+  }
+
+  _makePeer(id) {
+    const opts = Object.assign({ debug: 1 }, this._peerConfig());
+    return id ? new Peer(id, opts) : new Peer(opts);
   }
 
   generateRoomCode() {
@@ -41,137 +65,134 @@ class MultiPeerEngine {
     return code;
   }
 
+  _nextSlot() {
+    const used = new Set(this.clientConns.map(c => c.playerIndex));
+    let i = 1;
+    while (used.has(i)) i++;
+    return i;
+  }
+
   initHost(customCode) {
     this.isHost = true;
     this.myPlayerIndex = 0;
+    this._retriedId = false;
     const rawCode = (customCode && customCode.trim())
       ? customCode.trim().toLowerCase().replace(/[^a-z0-9-]/g, '')
       : this.generateRoomCode();
 
-    this.rawRoomCode = rawCode;
-    this.roomId = `${this.gamePrefix}-${rawCode}`;
+    this.rawRoomCode = rawCode || this.generateRoomCode();
+    this.roomId = `${this.gamePrefix}-${this.rawRoomCode}`;
 
-    this.onStatus(`Initializing Host room: ${rawCode.toUpperCase()}...`);
+    this.onStatus(`Initializing Host room: ${this.rawRoomCode.toUpperCase()}...`);
+    this._createHostPeer();
+    return this.rawRoomCode;
+  }
 
-    try {
-      this.peer = new Peer(this.roomId, { debug: 1 });
-    } catch (e) {
-      console.warn("Peer constructor error, generating fallback:", e);
-      const fallbackCode = `${rawCode}-${Math.floor(10 + Math.random() * 90)}`;
-      this.rawRoomCode = fallbackCode;
-      this.roomId = `${this.gamePrefix}-${fallbackCode}`;
-      this.peer = new Peer(this.roomId, { debug: 1 });
+  _createHostPeer() {
+    if (this.peer) {
+      try { this.peer.destroy(); } catch (e) {}
+      this.peer = null;
     }
 
-    this.peer.on('open', (id) => {
+    const peer = this._makePeer(this.roomId);
+    this.peer = peer;
+
+    peer.on('open', (id) => {
       this.peerId = id;
       this.onStatus(`Room ready: ${this.rawRoomCode.toUpperCase()} (${this.clientConns.length + 1}/${this.maxPlayers})`);
     });
 
-    this.peer.on('connection', (connection) => {
-      if (this.clientConns.length >= this.maxPlayers - 1) {
-        connection.close(); // Lobby full
-        return;
-      }
+    peer.on('connection', (connection) => this._handleIncoming(connection));
 
-      const playerIdx = this.clientConns.length + 1;
-      const clientObj = {
-        id: connection.peer,
-        conn: connection,
-        playerIndex: playerIdx,
-        name: `Player ${playerIdx + 1}`
-      };
-      this.clientConns.push(clientObj);
-
-      connection.on('open', () => {
-        // Send initial slot assignment and room info to the newly joined peer
-        try {
-          connection.send({
-            type: '_SYS_ASSIGN_SLOT',
-            playerIndex: clientObj.playerIndex,
-            totalConnected: this.clientConns.length + 1,
-            maxPlayers: this.maxPlayers,
-            roomId: this.rawRoomCode
-          });
-        } catch (e) {
-          console.error("Failed to send _SYS_ASSIGN_SLOT:", e);
-        }
-
-        this.onPlayerJoined(clientObj);
-        this._broadcastLobbyRoster();
-      });
-
-      connection.on('data', (data) => {
-        if (data && data.type === 'JOIN_REQ') {
-          if (data.name) clientObj.name = data.name;
-          this.onPlayerJoined(clientObj);
-          this._broadcastLobbyRoster();
-          return;
-        }
-
-        this.onData(data, clientObj);
-        // Relay to other peers if needed
-        this.broadcast(data, connection.peer);
-      });
-
-      connection.on('close', () => {
-        this.clientConns = this.clientConns.filter(c => c.conn !== connection);
-        // Re-index remaining connected clients to avoid gaps
-        this.clientConns.forEach((c, idx) => {
-          c.playerIndex = idx + 1;
-          try {
-            c.conn.send({
-              type: '_SYS_ASSIGN_SLOT',
-              playerIndex: c.playerIndex,
-              totalConnected: this.clientConns.length + 1,
-              maxPlayers: this.maxPlayers,
-              roomId: this.rawRoomCode
-            });
-          } catch (e) {}
-        });
-        this.onPlayerLeft(clientObj);
-        this._broadcastLobbyRoster();
-      });
-
-      connection.on('error', (err) => {
-        console.error('Peer connection error:', err);
-      });
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
+      this.onStatus('Network dropped. Reconnecting...');
+      try { peer.reconnect(); } catch (e) {}
     });
 
-    this.peer.on('error', (err) => {
+    peer.on('error', (err) => {
+      if (this.peer !== peer) return;
       console.warn('Host peer error:', err);
-      if (err.type === 'unavailable-id') {
-        // ID is still registered on the cloud signaling broker (e.g. from a recent page refresh)
-        // Automatically create a new unique suffix so hosting succeeds without freezing
+      if (err.type === 'unavailable-id' && !this._retriedId) {
+        // ID still registered on the signaling broker (e.g. from a recent refresh).
+        this._retriedId = true;
         const fallbackCode = `${this.rawRoomCode}-${Math.floor(10 + Math.random() * 89)}`;
         this.rawRoomCode = fallbackCode;
         this.roomId = `${this.gamePrefix}-${fallbackCode}`;
-        this.onStatus(`Reconnecting with code: ${fallbackCode.toUpperCase()}...`);
+        this.onStatus(`Room code in use. New code: ${fallbackCode.toUpperCase()}...`);
 
-        // Update any input fields on page that show the code/link
         const shareInput = document.getElementById('shareLinkInput');
         if (shareInput) {
-          shareInput.value = `${window.location.origin}${window.location.pathname}?room=${fallbackCode}`;
+          const base = `${window.location.origin}${window.location.pathname}`;
+          shareInput.value = `${base}?room=${fallbackCode}`;
         }
         const roomNameInput = document.getElementById('roomNameInput');
-        if (roomNameInput) {
-          roomNameInput.value = fallbackCode;
-        }
+        if (roomNameInput) roomNameInput.value = fallbackCode;
 
-        if (this.peer) {
-          try { this.peer.destroy(); } catch (e) {}
-        }
-        this.peer = new Peer(this.roomId, { debug: 1 });
-        this.peer.on('open', (id) => {
-          this.peerId = id;
-          this.onStatus(`Room ready: ${fallbackCode.toUpperCase()} (${this.clientConns.length + 1}/${this.maxPlayers})`);
-        });
+        this._createHostPeer();
       } else {
         this.onStatus(`Error: ${err.type || err.message}`);
       }
     });
+  }
 
-    return this.rawRoomCode;
+  _handleIncoming(connection) {
+    if (this.clientConns.length >= this.maxPlayers - 1) {
+      try { connection.close(); } catch (e) {}
+      return;
+    }
+
+    const slot = this._nextSlot();
+    const clientObj = {
+      id: connection.peer,
+      conn: connection,
+      playerIndex: slot,
+      name: `Player ${slot + 1}`,
+      _joined: false
+    };
+    this.clientConns.push(clientObj);
+
+    connection.on('open', () => {
+      try {
+        connection.send({
+          type: '_SYS_ASSIGN_SLOT',
+          playerIndex: clientObj.playerIndex,
+          totalConnected: this.clientConns.length + 1,
+          maxPlayers: this.maxPlayers,
+          roomId: this.rawRoomCode
+        });
+      } catch (e) {
+        console.error('Failed to send _SYS_ASSIGN_SLOT:', e);
+      }
+      this._broadcastLobbyRoster();
+    });
+
+    connection.on('data', (data) => {
+      if (data && data.type === 'JOIN_REQ') {
+        if (data.name) clientObj.name = String(data.name).slice(0, 24);
+        if (!clientObj._joined) {
+          clientObj._joined = true;
+          this.onPlayerJoined(clientObj);
+        }
+        this._broadcastLobbyRoster();
+        return;
+      }
+      this.onData(data, clientObj);
+      // Relay to other peers if needed
+      this.broadcast(data, connection.peer);
+    });
+
+    connection.on('close', () => {
+      if (!this.clientConns.includes(clientObj)) return;
+      this.clientConns = this.clientConns.filter(c => c !== clientObj);
+      // Slots stay stable: never re-number clients mid-game.
+      this.onPlayerLeft(clientObj);
+      this._broadcastLobbyRoster();
+    });
+
+    connection.on('error', (err) => {
+      console.error('Peer connection error:', err);
+    });
   }
 
   _broadcastLobbyRoster() {
@@ -191,25 +212,32 @@ class MultiPeerEngine {
   initJoin(roomCode, myName = 'Player') {
     this.isHost = false;
     this.myName = myName;
-    const cleanCode = roomCode.trim().toLowerCase();
+    this.myPlayerIndex = 0;
+    const cleanCode = String(roomCode || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
     this.rawRoomCode = cleanCode;
-    this.roomId = cleanCode.startsWith(this.gamePrefix) ? cleanCode : `${this.gamePrefix}-${cleanCode}`;
+    this.roomId = cleanCode.startsWith(this.gamePrefix + '-') ? cleanCode : `${this.gamePrefix}-${cleanCode}`;
 
     this.onStatus(`Connecting to ${cleanCode.toUpperCase()}...`);
 
-    this.peer = new Peer({ debug: 1 });
+    if (this.peer) {
+      try { this.peer.destroy(); } catch (e) {}
+    }
+    const peer = this._makePeer(null);
+    this.peer = peer;
 
-    this.peer.on('open', (id) => {
+    peer.on('open', (id) => {
+      if (this.peer !== peer) return;
       this.peerId = id;
-      this.hostConn = this.peer.connect(this.roomId, { reliable: true });
+      const connection = peer.connect(this.roomId, { reliable: true });
+      this.hostConn = connection;
 
-      this.hostConn.on('open', () => {
-        this.onStatus(`Connected to room host! Waiting for match start...`);
-        this.hostConn.send({ type: 'JOIN_REQ', name: myName });
+      connection.on('open', () => {
+        this.onStatus('Connected to room host! Waiting for match start...');
+        try { connection.send({ type: 'JOIN_REQ', name: myName }); } catch (e) {}
         this.onConnected({ isHost: false });
       });
 
-      this.hostConn.on('data', (data) => {
+      connection.on('data', (data) => {
         if (data && data.type === '_SYS_ASSIGN_SLOT') {
           this.myPlayerIndex = data.playerIndex;
           this.onStatus(`Joined as Player ${data.playerIndex + 1}! Waiting for host to start...`);
@@ -217,17 +245,22 @@ class MultiPeerEngine {
         this.onData(data);
       });
 
-      this.hostConn.on('close', () => {
-        this.onStatus(`Disconnected from host.`);
+      connection.on('close', () => {
+        this.onStatus('Disconnected from host.');
         this.onPlayerLeft();
       });
 
-      this.hostConn.on('error', (err) => {
+      connection.on('error', (err) => {
         console.error('HostConn error:', err);
       });
     });
 
-    this.peer.on('error', (err) => {
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
+      try { peer.reconnect(); } catch (e) {}
+    });
+
+    peer.on('error', (err) => {
       console.error('Client peer error:', err);
       if (err.type === 'peer-unavailable') {
         this.onStatus(`Room not found! Host may be offline or room code "${cleanCode.toUpperCase()}" is incorrect.`);
@@ -241,7 +274,7 @@ class MultiPeerEngine {
     if (this.isHost) {
       this.broadcast(data);
     } else if (this.hostConn && this.hostConn.open) {
-      this.hostConn.send(data);
+      try { this.hostConn.send(data); } catch (e) {}
     }
   }
 
@@ -249,7 +282,7 @@ class MultiPeerEngine {
     if (!this.isHost) return;
     this.clientConns.forEach(c => {
       if (c.id !== excludePeerId && c.conn && c.conn.open) {
-        c.conn.send(data);
+        try { c.conn.send(data); } catch (e) {}
       }
     });
   }

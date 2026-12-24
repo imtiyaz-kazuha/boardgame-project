@@ -23,6 +23,7 @@
 
 | Game | Theme / Genre | Players | Mode | Highlights |
 | :--- | :--- | :---: | :---: | :--- |
+| **🏛️ Civis: Dawn of Empires** | Hex Empire Builder (Catan + Civ vibe) | 2–4 | Solo vs AI / P2P | 19 hex lands, 5 goods, roads, settlements, cities, Wonders, longest route bonus, market trade, and AI rivals. First to 8 Victory Points wins. |
 | **🚂 Connect 4 America** | Transcontinental Network Strategy | 2 | Solo vs AI / P2P | Interactive GPS relief map across 20 US hubs, BFS quest pathfinding, dynamic 3:5:4:1 card draw odds, and `< 2` remaining routes end trigger. |
 | **💎 Realm of Legend (Splendor)** | Anime Engine Builder | 2 | Solo vs Athena AI / P2P | Collect gem mana, recruit anime champions across 3 tiers, gain noble patronage, and race to 15 prestige points. |
 | **⚪⚫ Go (Baduk / Weiqi)** | Classic Territory Strategy | 2 | P2P | Japanese rules with 6.5 komi, 9x9 / 13x13 / 19x19 boards, byo-yomi clocks, undo, replay, and match archives. |
@@ -37,6 +38,11 @@
 ---
 
 ### Detailed Game Overviews
+
+### 0. 🏛️ Civis: Dawn of Empires (`/civis/`)
+* **Genre:** Hex empire-builder with a civilization-age theme
+* **Objective:** Reach **8 Victory Points** first. Settle hex lands, harvest grain, timber, brick, ore and crystal, build roads, cities and Wonders.
+* **Highlights:** Tap-to-build glowing spots, drag/pinch map controls, market trade (3→1), raid on rolling 7, longest route bonus (+2 VP), AI empires that fill empty seats, and full P2P rooms via the shared MultiPeerEngine. Canvas 2D rendering with capped pixel ratio and reduced effects on phones.
 
 ### 1. 🕵️ Dancing Criminal (`/criminaldance/`)
 * **Inspiration:** *Hannin wa Odoru (The Criminal Dances)*

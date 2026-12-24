@@ -1,0 +1,77 @@
+/* Imtiboard shared mobile + touch polish.
+   Loaded after common.css and before each page's inline styles. */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  overscroll-behavior-y: contain;
+}
+
+input, select, textarea {
+  font-size: 16px; /* stops iOS Safari zooming when a field is focused */
+}
+
+button, .btn, [role="button"] {
+  touch-action: manipulation;
+}
+
+img, canvas, video {
+  max-width: 100%;
+}
+
+@supports (padding: max(0px)) {
+  body {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+}
+
+@media (max-width: 900px) {
+  .container {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .btn {
+    min-height: 44px;
+  }
+  .games-grid {
+    gap: 18px;
+  }
+  /* Modal overlays: use small phones better */
+  [id$="Modal"] {
+    padding: 10px !important;
+  }
+  [id$="Modal"] > div {
+    max-height: 88dvh !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn, button {
+    min-height: 42px;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero {
+    padding: 38px 0 26px;
+  }
+  .hero h1 {
+    font-size: clamp(1.7rem, 8vw, 2.5rem);
+    letter-spacing: -0.7px;
+  }
+  .hero p {
+    font-size: 1rem;
+  }
+  .game-card {
+    padding: 18px;
+  }
+  .games-grid {
+    grid-template-columns: 1fr;
+  }
+}

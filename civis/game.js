@@ -67,6 +67,7 @@ let hostSeatCount = 4;
 let tradeSel = { give: null, get: null };
 
 let canvas, ctx;
+let lastMapSig = '';
 const T = { baseS: 60, zoom: 1, panX: 0, panY: 0 };
 let fitPending = true;
 let dirty = true;
@@ -213,9 +214,25 @@ function buildGeometry(hexes) {
   return { vertices, edges, hexCorners, bounds: { minX, maxX, minY, maxY } };
 }
 
+function mapSignature(hexes) {
+  return hexes.map(h => `${h.q},${h.r},${h.terrain},${h.num}`).join(';');
+}
+
 function rebuildGeometry() {
   geom = state ? buildGeometry(state.hexes) : null;
+  lastMapSig = state ? mapSignature(state.hexes) : '';
   fitPending = true;
+}
+
+// Replace the local state with a networked copy, keeping the current map view
+// if the hex map did not change.
+function setNetworkState(ns) {
+  const sig = mapSignature(ns.hexes || []);
+  const keepIdx = myIdx;
+  state = ns;
+  state.mode = 'p2p';
+  myIdx = keepIdx;
+  if (!geom || sig !== lastMapSig) rebuildGeometry();
 }
 
 // ---------------------------------------------------------------------------
@@ -641,11 +658,9 @@ function handlePeerData(data, client) {
   }
   if (data.type === 'MATCH_STARTED') {
     myIdx = peerEngine ? peerEngine.myPlayerIndex : 0;
-    state = data.state;
-    state.mode = 'p2p';
+    setNetworkState(data.state);
     victoryShown = false;
     buildMode = null;
-    rebuildGeometry();
     closeLobby();
     renderAll();
     requestRender();
@@ -654,11 +669,7 @@ function handlePeerData(data, client) {
     return;
   }
   if (data.type === 'STATE_SYNC') {
-    const keepIdx = myIdx;
-    state = data.state;
-    state.mode = 'p2p';
-    myIdx = keepIdx;
-    rebuildGeometry();
+    setNetworkState(data.state);
     onStateSynced();
     return;
   }
