@@ -14,21 +14,22 @@ const CIRCUITS = {
     ],
     // Variable track width: wide straights for overtaking, narrow corners/esses (half width in metres)
     widthProfile: [
-      { t: 0.00, half: 12.6 },
-      { t: 0.13, half: 12.6 },
-      { t: 0.19, half: 11.4 },
-      { t: 0.23, half: 10.2 },
-      { t: 0.27, half: 8.4 },
-      { t: 0.34, half: 8.6 },
-      { t: 0.42, half: 9.4 },
-      { t: 0.50, half: 10.0 },
-      { t: 0.58, half: 9.2 },
-      { t: 0.66, half: 8.0 },
-      { t: 0.73, half: 9.4 },
-      { t: 0.80, half: 10.6 },
-      { t: 0.88, half: 12.2 },
-      { t: 0.93, half: 12.6 },
-      { t: 0.97, half: 12.0 }
+      { t: 0.00, half: 12.8 },
+      { t: 0.13, half: 12.8 },
+      { t: 0.19, half: 11.8 },
+      { t: 0.23, half: 10.8 },
+      { t: 0.27, half: 10.2 },
+      { t: 0.34, half: 10.2 },
+      { t: 0.42, half: 10.8 },
+      { t: 0.50, half: 10.4 },
+      { t: 0.58, half: 9.6 },
+      { t: 0.64, half: 8.2 },
+      { t: 0.70, half: 8.2 },
+      { t: 0.75, half: 9.6 },
+      { t: 0.80, half: 11.4 },
+      { t: 0.88, half: 12.4 },
+      { t: 0.93, half: 12.8 },
+      { t: 0.97, half: 12.2 }
     ],
     points: [
       new THREE.Vector3(0, 0, -320), new THREE.Vector3(0, 2, 260),
@@ -789,39 +790,93 @@ function loadCircuit(circuitKey) {
   }
 
   // ----- Precomputed minimum-curvature racing line inside the track corridor -----
+  // Offsets are optimised with projected gradient descent to minimise the sum of
+  // squared line curvature. The line uses the outside on entry/exit and cuts to the
+  // inside apex (clipped to the kerb edge).
   const lineOff = new Float32Array(TRACK_SAMPLES);
   const lineLim = new Float32Array(TRACK_SAMPLES);
   for (let i = 0; i < TRACK_SAMPLES; i++) {
-    lineLim[i] = Math.max(1.5, trackSamples[i].halfW - 1.15);
+    lineLim[i] = Math.max(1.5, trackSamples[i].halfW + 0.1);
   }
   const wrapIdx = (k) => ((k % TRACK_SAMPLES) + TRACK_SAMPLES) % TRACK_SAMPLES;
-  const lineX = (k) => { const j = wrapIdx(k); const s = trackSamples[j]; return s.pt.x + s.right.x * lineOff[j]; };
-  const lineZ = (k) => { const j = wrapIdx(k); const s = trackSamples[j]; return s.pt.z + s.right.z * lineOff[j]; };
-  for (let iter = 0; iter < 700; iter++) {
+  const lineOffAt = (k, oi, ov) => { const j = wrapIdx(k); return (j === oi) ? ov : lineOff[j]; };
+  const linePX = (k, oi, ov) => { const s = trackSamples[wrapIdx(k)]; return s.pt.x + s.right.x * lineOffAt(k, oi, ov); };
+  const linePZ = (k, oi, ov) => { const s = trackSamples[wrapIdx(k)]; return s.pt.z + s.right.z * lineOffAt(k, oi, ov); };
+  const lineCurvAt = (j, oi, ov) => {
+    j = wrapIdx(j);
+    const x0 = linePX(j - 3, oi, ov), z0 = linePZ(j - 3, oi, ov);
+    const x1 = linePX(j, oi, ov), z1 = linePZ(j, oi, ov);
+    const x2 = linePX(j + 3, oi, ov), z2 = linePZ(j + 3, oi, ov);
+    const ax = x1 - x0, az = z1 - z0, bx = x2 - x1, bz = z2 - z1;
+    const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz);
+    if (la < 1e-6 || lb < 1e-6) return 0;
+    const cross = (ax * bz - az * bx) / (la * lb);
+    const dot = (ax * bx + az * bz) / (la * lb);
+    return Math.abs(Math.atan2(cross, dot)) / (3 * metersPerSample);
+  };
+  const lineEnergy = () => {
+    let e = 0;
+    for (let i = 0; i < TRACK_SAMPLES; i++) { const k = lineCurvAt(i, -1, 0); e += k * k; }
+    return e;
+  };
+  let lineE = lineEnergy();
+  const lineGrad = new Float32Array(TRACK_SAMPLES);
+  const linePrev = new Float32Array(TRACK_SAMPLES);
+  const lineEps = 0.02;
+  const lineSteps = [0.5, 0.25, 0.12, 0.06, 0.03, 0.015];
+  for (let iter = 0; iter < 360; iter++) {
+    let gmax = 0;
     for (let i = 0; i < TRACK_SAMPLES; i++) {
-      const s = trackSamples[i];
-      const nx = (4 * (lineX(i - 1) + lineX(i + 1)) - (lineX(i - 2) + lineX(i + 2))) / 6;
-      const nz = (4 * (lineZ(i - 1) + lineZ(i + 1)) - (lineZ(i - 2) + lineZ(i + 2))) / 6;
-      let off = (nx - s.pt.x) * s.right.x + (nz - s.pt.z) * s.right.z;
-      off = THREE.MathUtils.clamp(off, -lineLim[i], lineLim[i]);
-      lineOff[i] = lineOff[i] * 0.35 + off * 0.65;
+      const old = lineOff[i];
+      let ep = 0, em = 0;
+      lineOff[i] = old + lineEps;
+      for (let jj = -3; jj <= 3; jj += 3) { const kk = lineCurvAt(i + jj, -1, 0); ep += kk * kk; }
+      lineOff[i] = old - lineEps;
+      for (let jj = -3; jj <= 3; jj += 3) { const kk = lineCurvAt(i + jj, -1, 0); em += kk * kk; }
+      lineOff[i] = old;
+      lineGrad[i] = (ep - em) / (2 * lineEps);
+      if (Math.abs(lineGrad[i]) > gmax) gmax = Math.abs(lineGrad[i]);
+    }
+    if (gmax < 1e-12) break;
+    linePrev.set(lineOff);
+    let accepted = false;
+    for (let si = 0; si < lineSteps.length; si++) {
+      const step = lineSteps[si];
+      for (let i = 0; i < TRACK_SAMPLES; i++) {
+        lineOff[i] = THREE.MathUtils.clamp(linePrev[i] - step * lineGrad[i] / gmax, -lineLim[i], lineLim[i]);
+      }
+      const en = lineEnergy();
+      if (en < lineE - 1e-12) { lineE = en; accepted = true; break; }
+      lineOff.set(linePrev);
+    }
+    if (!accepted) break;
+  }
+  // Light smoothing removes sample-level jitter from the optimised line
+  for (let pass = 0; pass < 2; pass++) {
+    const cp = Float32Array.from(lineOff);
+    for (let i = 0; i < TRACK_SAMPLES; i++) {
+      const v = (cp[wrapIdx(i - 1)] + 2 * cp[i] + cp[wrapIdx(i + 1)]) / 4;
+      lineOff[i] = THREE.MathUtils.clamp(v, -lineLim[i], lineLim[i]);
     }
   }
 
-  // Racing line curvature and reference corner speed (full physical grip, soft compound)
+  // Racing line curvature and reference corner speed (full physical grip, soft compound).
+  // Use the larger of the smoothed curve curvature and the short-scale (adjacent sample)
+  // curvature, so sharp transitions in S-bends do not get an over-optimistic speed target.
   const AI_REF_AERO_AREA = 1.85 + 8 * 0.32;
   const AI_REF_COMPOUND = 1.08;
   for (let i = 0; i < TRACK_SAMPLES; i++) {
     const s = trackSamples[i];
     s.raceOffset = lineOff[i];
-    const j0 = wrapIdx(i - 3), j1 = wrapIdx(i + 3);
-    const ax = lineX(i) - lineX(j0), az = lineZ(i) - lineZ(j0);
-    const bx = lineX(j1) - lineX(i), bz = lineZ(j1) - lineZ(i);
-    const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
-    const cross = (ax * bz - az * bx) / (la * lb);
-    const dot = (ax * bx + az * bz) / (la * lb);
-    const dTheta = Math.atan2(cross, dot);
-    const kappaLine = Math.abs(dTheta) / (3 * metersPerSample);
+    const kLong = lineCurvAt(i, -1, 0);
+    const a = trackSamples[wrapIdx(i - 1)], b = s, c = trackSamples[wrapIdx(i + 1)];
+    const p0x = a.pt.x + a.right.x * lineOff[wrapIdx(i - 1)], p0z = a.pt.z + a.right.z * lineOff[wrapIdx(i - 1)];
+    const p1x = b.pt.x + b.right.x * lineOff[i], p1z = b.pt.z + b.right.z * lineOff[i];
+    const p2x = c.pt.x + c.right.x * lineOff[wrapIdx(i + 1)], p2z = c.pt.z + c.right.z * lineOff[wrapIdx(i + 1)];
+    const sAx = p1x - p0x, sAz = p1z - p0z, sBx = p2x - p1x, sBz = p2z - p1z;
+    const sLa = Math.hypot(sAx, sAz) || 1, sLb = Math.hypot(sBx, sBz) || 1;
+    const kShort = Math.abs(Math.atan2((sAx * sBz - sAz * sBx) / (sLa * sLb), (sAx * sBx + sAz * sBz) / (sLa * sLb))) / metersPerSample;
+    const kappaLine = Math.max(kLong, kShort * 0.92);
     s.lineKappa = kappaLine;
     if (kappaLine > 1e-5) {
       let vC = 60;
@@ -1713,7 +1768,7 @@ function stepAiPhysics(dt) {
     }
     // Divebomb: late brake down the inside into the corner
     // Fraction of physical grip the AI driver uses. Scales with difficulty and grid pace.
-    const commit = THREE.MathUtils.clamp(0.72 + (ai.paceFactor - 0.88) * 0.85, 0.68, 1.0);
+    const commit = THREE.MathUtils.clamp(0.66 + (ai.paceFactor - 0.88) * 0.77, 0.62, 0.82);
     if (ahead && aheadGapM < 16 && (aheadGapM / Math.max(speedMs, 15)) < 0.75 &&
         cornerAhead && cornerDist > 14 && cornerDist < 80 &&
         ai.attackCar === ahead && ai.attackSide === cornerInside &&
@@ -1736,29 +1791,28 @@ function stepAiPhysics(dt) {
     if (ai.defendTimer <= 0) ai.defendCar = null;
 
     // ---------- Target lateral line ----------
-    const lookDist = THREE.MathUtils.clamp(8 + speedMs * 0.30, 10, 32);
+    const lookDist = THREE.MathUtils.clamp(10 + speedMs * 0.55, 14, 58);
     const targetIdx = (nearest.index + Math.max(4, Math.round(lookDist / ds))) % TRACK_SAMPLES;
     const targetS = trackSamples[targetIdx];
-    const cornerBlend = THREE.MathUtils.clamp((targetS.lineKappa || targetS.kappa) * 150, 0, 1);
-    const laneBase = THREE.MathUtils.clamp(ai.lanePref * 1.3, -(targetS.halfW - 1.6), targetS.halfW - 1.6);
-    let desiredLat = THREE.MathUtils.lerp(laneBase, targetS.raceOffset, cornerBlend);
+    // Follow the racing line. Near any corner the line takes priority over the lane offset.
+    const cornerBlend = THREE.MathUtils.clamp(cornerKappa * 220, 0, 1);
+    const laneBase = THREE.MathUtils.clamp(ai.lanePref * 0.45, -(targetS.halfW - 1.6), targetS.halfW - 1.6);
+    let desiredLat = targetS.raceOffset + laneBase * (1 - cornerBlend);
 
     if (ai.attackCar === ahead && ahead) {
       const side = ai.attackSide || 1;
       const maxEdge = halfWNow - 1.05;
-      let attackLat;
-      if (diving || (cornerAhead && cornerDist < 75)) {
-        attackLat = side * maxEdge;
-        if ((attackLat - aheadLat) * side < 2.3) attackLat = aheadLat + side * 2.3;
-      } else {
-        attackLat = aheadLat + side * 2.9;
-      }
+      let attackLat = aheadLat + side * (diving ? 2.4 : 2.9);
       attackLat = THREE.MathUtils.clamp(attackLat, -maxEdge, maxEdge);
+      // Keep the move close to the racing line in corners, so the car still makes the apex
+      const maxDev = THREE.MathUtils.lerp(4.6, 2.4, cornerBlend);
+      attackLat = THREE.MathUtils.clamp(attackLat, targetS.raceOffset - maxDev, targetS.raceOffset + maxDev);
       const blend = THREE.MathUtils.clamp((34 - aheadGapM) / 16, 0, 1);
       desiredLat = THREE.MathUtils.lerp(desiredLat, attackLat, blend);
     } else if (ai.defendTimer > 0 && cornerAhead) {
       const maxEdge = halfWNow - 1.1;
-      desiredLat = THREE.MathUtils.lerp(desiredLat, ai.defendSide * maxEdge, 0.85);
+      const defendLat = THREE.MathUtils.clamp(targetS.raceOffset + ai.defendSide * 2.9, -maxEdge, maxEdge);
+      desiredLat = THREE.MathUtils.lerp(desiredLat, defendLat, 0.75);
     }
 
     // Wheel-to-wheel: if a car is alongside, leave it a car width. Never steer into it.
@@ -1803,9 +1857,18 @@ function stepAiPhysics(dt) {
 
     let wantThrottle = 1.0;
     let wantBrake = 0.0;
-    if (speedMs > allowedSpeedNow + 0.35) {
-      wantBrake = THREE.MathUtils.clamp((speedMs - allowedSpeedNow) / 4.5, 0.3, 1.0);
+    const overSpeed = speedMs - allowedSpeedNow;
+    if (overSpeed > 0.15) {
+      // Progressive brake: hard when far over the limit, trail-braked down to the apex
+      wantBrake = THREE.MathUtils.clamp(overSpeed / 4.0, 0.2, 1.0);
       wantThrottle = 0.0;
+    } else if (overSpeed > -1.2) {
+      // Trail brake into the corner while rolling on light throttle
+      wantBrake = THREE.MathUtils.clamp(((overSpeed + 1.2) / 1.35) * 0.24, 0, 0.24);
+      wantThrottle = 0.7;
+    } else {
+      // Early full throttle from mid corner
+      wantThrottle = 1.0;
     }
     // Recover after a hit or a big slide: ease off and let steering catch the car
     const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
@@ -1828,7 +1891,10 @@ function stepAiPhysics(dt) {
     const alpha = Math.atan2(localX, Math.max(2.0, localZ));
     const lookActual = Math.max(4.0, Math.hypot(dxT, dzT));
     const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1));
-    let targetSteer = Math.atan2(2 * ai.wheelbase * Math.sin(alpha), lookActual);
+    const kappaPP = 2 * Math.sin(alpha) / lookActual;
+    const rDes = kappaPP * Math.max(speedMs, 8);
+    // Pure-pursuit feedforward plus yaw-rate damping (keeps the car from oscillating at the limit)
+    let targetSteer = Math.atan(ai.wheelbase * kappaPP) - 0.14 * (ai.yawRate - rDes);
     targetSteer = THREE.MathUtils.clamp(targetSteer, -maxSteerRad, maxSteerRad);
     ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 13);
 
