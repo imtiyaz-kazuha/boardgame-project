@@ -14,7 +14,7 @@ const CIRCUITS = {
     ],
     points: [
       new THREE.Vector3(0, 0, -320), new THREE.Vector3(0, 2, 260),
-      new THREE.Vector3(95, 6, 340), new THREE.Vector3(175, 4, 220),
+      new THREE.Vector3(95, 6, 340), new THREE.Vector3(185, 4, 225),
       new THREE.Vector3(270, 7, 290), new THREE.Vector3(370, 9, 210),
       new THREE.Vector3(470, 12, 275), new THREE.Vector3(560, 8, 120),
       new THREE.Vector3(440, 5, -30), new THREE.Vector3(260, 2, -10),
@@ -30,9 +30,9 @@ const CIRCUITS = {
     drsZones: [{ start: 0.92, end: 0.17 }, { start: 0.52, end: 0.66 }],
     points: [
       new THREE.Vector3(0, 0, -420), new THREE.Vector3(0, 1, 380),
-      new THREE.Vector3(42, 3, 435), new THREE.Vector3(90, 4, 410),
-      new THREE.Vector3(280, 8, 490), new THREE.Vector3(420, 6, 340),
-      new THREE.Vector3(455, 4, 270), new THREE.Vector3(540, 3, 180),
+      new THREE.Vector3(48, 3, 445), new THREE.Vector3(105, 4, 415),
+      new THREE.Vector3(280, 8, 490), new THREE.Vector3(425, 6, 345),
+      new THREE.Vector3(465, 4, 270), new THREE.Vector3(540, 3, 180),
       new THREE.Vector3(460, 1, -160), new THREE.Vector3(390, 3, -250),
       new THREE.Vector3(330, 5, -320), new THREE.Vector3(190, 2, -520),
       new THREE.Vector3(45, 0, -540)
@@ -44,19 +44,19 @@ const CIRCUITS = {
     theme: "spa",
     drsZones: [{ start: 0.94, end: 0.12 }, { start: 0.20, end: 0.36 }],
     points: [
-      new THREE.Vector3(-140, 2, -420), new THREE.Vector3(-140, 0, -180),
+      new THREE.Vector3(-125, 2, -420), new THREE.Vector3(-140, 0, -180),
       new THREE.Vector3(-140, 4, 80),   new THREE.Vector3(-110, 19, 200),
       new THREE.Vector3(-30, 30, 240),  new THREE.Vector3(50, 35, 200),
       new THREE.Vector3(140, 32, 110),  new THREE.Vector3(240, 25, -10),
-      new THREE.Vector3(350, 19, -160), new THREE.Vector3(450, 10, -310),
-      new THREE.Vector3(520, 8, -290),  new THREE.Vector3(490, 6, -160),
+      new THREE.Vector3(350, 19, -160), new THREE.Vector3(455, 10, -315),
+      new THREE.Vector3(535, 8, -285),  new THREE.Vector3(495, 6, -155),
       new THREE.Vector3(390, 4, -70),   new THREE.Vector3(310, 5, 0),
       new THREE.Vector3(360, 11, 130),  new THREE.Vector3(410, 17, 260),
       new THREE.Vector3(360, 19, 380),  new THREE.Vector3(250, 21, 460),
       new THREE.Vector3(130, 16, 480),  new THREE.Vector3(10, 12, 430),
       new THREE.Vector3(-110, 7, 350),  new THREE.Vector3(-230, 4, 240),
       new THREE.Vector3(-270, 2, 70),   new THREE.Vector3(-260, 1, -120),
-      new THREE.Vector3(-220, 1, -260), new THREE.Vector3(-170, 1, -360)
+      new THREE.Vector3(-235, 1, -280), new THREE.Vector3(-185, 1, -395)
     ]
   },
   silverstone: {
@@ -74,7 +74,7 @@ const CIRCUITS = {
       new THREE.Vector3(240, 7, 410),   new THREE.Vector3(130, 4, 480),
       new THREE.Vector3(-30, 2, 490),   new THREE.Vector3(-160, 1, 380),
       new THREE.Vector3(-250, 2, 210),  new THREE.Vector3(-260, 0, 10),
-      new THREE.Vector3(-240, 0, -190), new THREE.Vector3(-200, 0, -300)
+      new THREE.Vector3(-245, 0, -210), new THREE.Vector3(-205, 0, -325)
     ]
   },
   suzuka: {
@@ -84,11 +84,11 @@ const CIRCUITS = {
     drsZones: [{ start: 0.93, end: 0.13 }, { start: 0.78, end: 0.88 }],
     points: [
       new THREE.Vector3(0, 0, -260), new THREE.Vector3(0, 3, 210),
-      new THREE.Vector3(95, 7, 285), new THREE.Vector3(165, 12, 175),
+      new THREE.Vector3(95, 7, 285), new THREE.Vector3(175, 12, 180),
       new THREE.Vector3(255, 14, 240), new THREE.Vector3(345, 11, 145),
       new THREE.Vector3(450, 8, 235), new THREE.Vector3(580, 5, 150),
-      new THREE.Vector3(620, 3, 10), new THREE.Vector3(460, 6, -80),
-      new THREE.Vector3(370, 9, -20), new THREE.Vector3(390, 11, -240),
+      new THREE.Vector3(620, 3, 10), new THREE.Vector3(455, 6, -95),
+      new THREE.Vector3(355, 9, -20), new THREE.Vector3(390, 11, -240),
       new THREE.Vector3(260, 7, -390), new THREE.Vector3(105, 3, -320),
       new THREE.Vector3(35, 1, -385)
     ]
@@ -105,15 +105,15 @@ const CIRCUITS = {
       new THREE.Vector3(140, 20, 40),   new THREE.Vector3(240, 26, -10),
       new THREE.Vector3(330, 30, -90),  new THREE.Vector3(370, 24, -210),
       new THREE.Vector3(290, 19, -300), new THREE.Vector3(180, 16, -240),
-      new THREE.Vector3(100, 14, -330), new THREE.Vector3(180, 17, -430),
-      new THREE.Vector3(90, 15, -480),  new THREE.Vector3(-10, 14, -440)
+      new THREE.Vector3(95, 14, -335),  new THREE.Vector3(185, 17, -435),
+      new THREE.Vector3(90, 15, -490),  new THREE.Vector3(-10, 14, -445)
     ]
   }
 };
 
 const TRACK_HALF_WIDTH = 10.4;
-const KERB_WIDTH = 1.65;
-const KERB_HEIGHT = 0.085;
+const KERB_WIDTH = 1.75;
+const KERB_HEIGHT = 0.145;
 const WALL_OFFSET = 14.5;
 const TRACK_SAMPLES = 1000;
 
@@ -353,20 +353,58 @@ function updateCircuitAtmosphere(theme) {
   groundMesh.material.color.setHex(groundColor);
 
   const skyCanvas = document.createElement('canvas');
-  skyCanvas.width = 512; skyCanvas.height = 512;
+  skyCanvas.width = 1024; skyCanvas.height = 512;
   const sCtx = skyCanvas.getContext('2d');
   const grad = sCtx.createLinearGradient(0, 0, 0, 512);
   grad.addColorStop(0.0, topSky);
-  grad.addColorStop(0.42, midSky);
-  grad.addColorStop(0.72, lowSky);
-  grad.addColorStop(1.0, horizSky);
+  grad.addColorStop(0.32, midSky);
+  grad.addColorStop(0.56, lowSky);
+  grad.addColorStop(0.74, horizSky);
+  grad.addColorStop(1.0, '#0b101d');
   sCtx.fillStyle = grad;
-  sCtx.fillRect(0, 0, 512, 512);
+  sCtx.fillRect(0, 0, 1024, 512);
+
+  // Atmospheric Sun Corona Scattering Glow on Horizon
+  const corona = sCtx.createRadialGradient(260, 320, 10, 260, 320, 340);
+  corona.addColorStop(0.0, 'rgba(254, 240, 138, 0.55)');
+  corona.addColorStop(0.35, 'rgba(249, 115, 22, 0.25)');
+  corona.addColorStop(1.0, 'rgba(249, 115, 22, 0.0)');
+  sCtx.fillStyle = corona;
+  sCtx.fillRect(0, 0, 1024, 512);
+
+  // Subtle Upper-Zenith Stars for Dusk/Twilight Circuits
+  if (theme === 'solaris' || theme === 'monza') {
+    for (let st = 0; st < 160; st++) {
+      const sx = Math.random() * 1024;
+      const sy = Math.random() * 190;
+      const sr = 0.5 + Math.random() * 1.1;
+      sCtx.fillStyle = `rgba(255, 255, 255, ${0.25 + Math.random() * 0.55})`;
+      sCtx.beginPath();
+      sCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+      sCtx.fill();
+    }
+  }
+
+  // Layered Volumetric Procedural Clouds (Cirrus + Sunlit Cumulus Bands)
+  for (let cl = 0; cl < 42; cl++) {
+    const cx = Math.random() * 1024;
+    const cy = 155 + Math.random() * 165;
+    const cw = 90 + Math.random() * 210;
+    const ch = 12 + Math.random() * 26;
+    const cg = sCtx.createRadialGradient(cx, cy, ch * 0.1, cx, cy, cw * 0.6);
+    const isWarm = cy > 250;
+    cg.addColorStop(0.0, isWarm ? 'rgba(253, 224, 171, 0.24)' : 'rgba(226, 232, 240, 0.16)');
+    cg.addColorStop(0.5, isWarm ? 'rgba(251, 146, 60, 0.10)' : 'rgba(148, 163, 184, 0.07)');
+    cg.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+    sCtx.fillStyle = cg;
+    sCtx.fillRect(cx - cw, cy - ch * 2, cw * 2, ch * 4);
+  }
 
   const skyTex = new THREE.CanvasTexture(skyCanvas);
+  if (THREE.sRGBEncoding !== undefined) skyTex.encoding = THREE.sRGBEncoding;
   if (skyDomeMesh) scene.remove(skyDomeMesh);
   skyDomeMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(2200, 32, 24),
+    new THREE.SphereGeometry(2200, 48, 32),
     new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
   );
   scene.add(skyDomeMesh);
@@ -468,6 +506,8 @@ function updateCircuitAtmosphere(theme) {
 
 // --- PROCEDURAL ZERO-BANDWIDTH TEXTURE & SHADER GENERATORS ---
 let proceduralAsphaltTexture = null;
+let proceduralAsphaltBump = null;
+let proceduralWallTexture = null;
 let proceduralCarbonTexture = null;
 let proceduralTireTexture = null;
 
@@ -479,32 +519,47 @@ function generateProceduralAsphaltTexture() {
   const ctx = c.getContext('2d');
 
   // Base asphalt dark tarmac
-  ctx.fillStyle = '#1e2129';
+  ctx.fillStyle = '#20242d';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Micro-aggregate gravel noise (grainy tarmac surface)
+  // Micro-aggregate gravel noise (grainy tarmac surface) + matching bump heightmap
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = 512;
+  bumpCanvas.height = 512;
+  const bCtx = bumpCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, 512, 512);
+
   const imgData = ctx.getImageData(0, 0, 512, 512);
+  const bumpData = bCtx.getImageData(0, 0, 512, 512);
   const data = imgData.data;
+  const bdata = bumpData.data;
   for (let i = 0; i < data.length; i += 4) {
-    const noise = (Math.random() - 0.5) * 36;
+    const noise = (Math.random() - 0.5) * 44;
     data[i] = Math.min(255, Math.max(0, data[i] + noise));
     data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise));
-    data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise + 2)); // slight slate tint
+    data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise + 3));
+
+    const bVal = Math.min(255, Math.max(0, 128 + noise * 2.4));
+    bdata[i] = bVal;
+    bdata[i + 1] = bVal;
+    bdata[i + 2] = bVal;
   }
   ctx.putImageData(imgData, 0, 0);
+  bCtx.putImageData(bumpData, 0, 0);
 
   // Racing line rubbering-in tire streaks down center
   const rubberGrad = ctx.createLinearGradient(0, 0, 512, 0);
   rubberGrad.addColorStop(0.0, 'rgba(10, 12, 16, 0.0)');
-  rubberGrad.addColorStop(0.3, 'rgba(12, 14, 18, 0.45)');
-  rubberGrad.addColorStop(0.5, 'rgba(8, 10, 14, 0.65)');
-  rubberGrad.addColorStop(0.7, 'rgba(12, 14, 18, 0.45)');
+  rubberGrad.addColorStop(0.28, 'rgba(12, 14, 18, 0.42)');
+  rubberGrad.addColorStop(0.5, 'rgba(8, 10, 14, 0.68)');
+  rubberGrad.addColorStop(0.72, 'rgba(12, 14, 18, 0.42)');
   rubberGrad.addColorStop(1.0, 'rgba(10, 12, 16, 0.0)');
   ctx.fillStyle = rubberGrad;
   ctx.fillRect(0, 0, 512, 512);
 
   // Crisp FIA Track Edge White Boundary Lines
-  ctx.fillStyle = 'rgba(241, 245, 249, 0.85)';
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
   ctx.fillRect(8, 0, 8, 512);
   ctx.fillRect(496, 0, 8, 512);
 
@@ -512,10 +567,59 @@ function generateProceduralAsphaltTexture() {
   proceduralAsphaltTexture.wrapS = THREE.RepeatWrapping;
   proceduralAsphaltTexture.wrapT = THREE.RepeatWrapping;
   proceduralAsphaltTexture.repeat.set(1, 40);
+
+  proceduralAsphaltBump = new THREE.CanvasTexture(bumpCanvas);
+  proceduralAsphaltBump.wrapS = THREE.RepeatWrapping;
+  proceduralAsphaltBump.wrapT = THREE.RepeatWrapping;
+  proceduralAsphaltBump.repeat.set(1, 40);
+
   if (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
-    proceduralAsphaltTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    proceduralAsphaltTexture.anisotropy = aniso;
+    proceduralAsphaltBump.anisotropy = aniso;
   }
   return proceduralAsphaltTexture;
+}
+
+function generateProceduralWallTexture() {
+  if (proceduralWallTexture) return proceduralWallTexture;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+
+  // Concrete / SAFER barrier base
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(0, 0, 512, 128);
+
+  // Upper dark steel guardrail coping + corrugated ribs
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, 512, 18);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(0, 18, 512, 6);
+
+  // FIA Red/White/Blue Tecpro sponsor accent stripe
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 32, 512, 34);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, 30, 512, 4);
+  ctx.fillStyle = '#e11d48';
+  ctx.fillRect(20, 38, 120, 22);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(276, 38, 120, 22);
+
+  // Vertical concrete panel seams + lower hazard stripe
+  ctx.fillStyle = '#64748b';
+  for (let x = 0; x < 512; x += 64) {
+    ctx.fillRect(x, 24, 3, 104);
+  }
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(0, 112, 512, 16);
+
+  proceduralWallTexture = new THREE.CanvasTexture(c);
+  proceduralWallTexture.wrapS = THREE.RepeatWrapping;
+  proceduralWallTexture.wrapT = THREE.ClampToEdgeWrapping || THREE.RepeatWrapping;
+  return proceduralWallTexture;
 }
 
 function generateProceduralCarbonTexture() {
@@ -639,9 +743,9 @@ function loadCircuit(circuitKey) {
   const asphaltPos = [], asphaltIdx = [];
   const kerbPos = [], kerbCol = [], kerbIdx = [];
   const runoffPos = [], runoffCol = [], runoffIdx = [];
-  const wallPos = [], wallCol = [], wallIdx = [];
+  const wallPos = [], wallCol = [], wallIdx = [], wallUvs = [];
   const linePos = [], lineCol = [], lineIdx = [];
-  const wallH = 1.15;
+  const wallH = 1.35;
 
   for (let i = 0; i <= TRACK_SAMPLES; i++) {
     const idx = i % TRACK_SAMPLES;
@@ -674,6 +778,9 @@ function loadCircuit(circuitKey) {
       wR.x, wR.y,         wR.z,
       wR.x, wR.y + wallH, wR.z
     );
+
+    const wu = i / 6;
+    wallUvs.push(wu, 0, wu, 1, wu, 0, wu, 1);
 
     const isBlue = Math.floor(i / 4) % 2 === 0;
     const wc = isBlue ? [0.82, 0.85, 0.90] : [0.15, 0.38, 0.68];
@@ -708,8 +815,8 @@ function loadCircuit(circuitKey) {
 
       if (kerbActiveL[idx] && kerbActiveL[nextIdx]) {
         const baseK = kerbPos.length / 3;
-        const saw0 = (i % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.75;
-        const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.75;
+        const saw0 = (i % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
+        const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
 
         const kL0_in  = pL.clone();
         const kL0_mid = s.pt.clone().addScaledVector(s.right, -(TRACK_HALF_WIDTH + 0.35));
@@ -742,8 +849,8 @@ function loadCircuit(circuitKey) {
 
       if (kerbActiveR[idx] && kerbActiveR[nextIdx]) {
         const baseK = kerbPos.length / 3;
-        const saw0 = (i % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.75;
-        const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.75;
+        const saw0 = (i % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
+        const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
 
         const kR0_in  = pR.clone();
         const kR0_mid = s.pt.clone().addScaledVector(s.right, (TRACK_HALF_WIDTH + 0.35));
@@ -794,9 +901,11 @@ function loadCircuit(circuitKey) {
     aspGeo,
     new THREE.MeshStandardMaterial({
       map: asphaltTex,
-      color: 0xcccccc,
-      roughness: 0.82,
-      metalness: 0.12
+      bumpMap: proceduralAsphaltBump,
+      bumpScale: 0.045,
+      color: 0xd4d8e0,
+      roughness: 0.78,
+      metalness: 0.14
     })
   );
   aspMesh.receiveShadow = true;
@@ -816,17 +925,31 @@ function loadCircuit(circuitKey) {
   kGeo.setAttribute('color', new THREE.Float32BufferAttribute(kerbCol, 3));
   kGeo.setIndex(kerbIdx);
   kGeo.computeVertexNormals();
-  const kMesh = new THREE.Mesh(kGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }));
+  const kMesh = new THREE.Mesh(kGeo, new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.45,
+    bumpMap: proceduralAsphaltBump,
+    bumpScale: 0.025
+  }));
   kMesh.castShadow = true;
   kMesh.receiveShadow = true;
   circuitGroup.add(kMesh);
 
   const wGeo = new THREE.BufferGeometry();
   wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-  wGeo.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
+  wGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wallUvs, 2));
   wGeo.setIndex(wallIdx);
   wGeo.computeVertexNormals();
-  circuitGroup.add(new THREE.Mesh(wGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  const wallTex = generateProceduralWallTexture();
+  const wMesh = new THREE.Mesh(wGeo, new THREE.MeshStandardMaterial({
+    map: wallTex,
+    roughness: 0.52,
+    metalness: 0.18,
+    side: THREE.DoubleSide
+  }));
+  wMesh.castShadow = true;
+  wMesh.receiveShadow = true;
+  circuitGroup.add(wMesh);
 
   const lGeo = new THREE.BufferGeometry();
   lGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
@@ -1358,8 +1481,27 @@ function spawnAiGrid(count, customGridOrder = null) {
   }
 }
 
-function findNearestTrackSample(x, z) {
+function findNearestTrackSample(x, z, hintIdx = -1) {
   let bestIdx = 0, bestDistSq = Infinity;
+
+  if (hintIdx >= 0 && hintIdx < TRACK_SAMPLES) {
+    const windowRadius = 45;
+    for (let offset = -windowRadius; offset <= windowRadius; offset++) {
+      const i = (hintIdx + offset + TRACK_SAMPLES) % TRACK_SAMPLES;
+      const p = trackSamples[i].pt;
+      const dSq = (x - p.x)**2 + (z - p.z)**2;
+      if (dSq < bestDistSq) { bestDistSq = dSq; bestIdx = i; }
+    }
+    if (bestDistSq < 1024) { // within 32m, trust local spline tracking
+      return {
+        index: bestIdx,
+        sample: trackSamples[bestIdx],
+        dist: Math.sqrt(bestDistSq)
+      };
+    }
+  }
+
+  bestDistSq = Infinity;
   for (let i = 0; i < TRACK_SAMPLES; i++) {
     const p = trackSamples[i].pt;
     const dSq = (x - p.x)**2 + (z - p.z)**2;
@@ -1377,7 +1519,7 @@ function stepAiPhysics(dt) {
   const allRacers = [car, ...aiCars];
 
   aiCars.forEach((ai) => {
-    const nearest = findNearestTrackSample(ai.x, ai.z);
+    const nearest = findNearestTrackSample(ai.x, ai.z, ai.lastTrackIdx);
     ai.progressT = nearest.sample.t;
 
     if (nearest.index > 500 && nearest.index < 620) ai.passedHalfway = true;
@@ -1549,7 +1691,7 @@ function stepAiPhysics(dt) {
     ai.z  += ai.vz * dt;
     ai.yaw += ai.yawRate * dt;
 
-    const wallCheck = findNearestTrackSample(ai.x, ai.z).sample;
+    const wallCheck = findNearestTrackSample(ai.x, ai.z, ai.lastTrackIdx).sample;
     const wallRel = new THREE.Vector3(ai.x - wallCheck.pt.x, 0, ai.z - wallCheck.pt.z);
     const latWall = wallRel.dot(wallCheck.right);
     const maxBarrier = WALL_OFFSET - 1.5;
@@ -1761,8 +1903,8 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
-// Audio Engine
-let audioCtx = null, engineOsc = null, engineGain = null, audioEnabled = false;
+// Audio Engine (Engine + Procedural Tyre Scrub/Screech)
+let audioCtx = null, engineOsc = null, engineGain = null, tireFilter = null, tireGain = null, audioEnabled = false;
 function initAudioIfAllowed() {
   if (!audioCtx) {
     try {
@@ -1774,6 +1916,33 @@ function initAudioIfAllowed() {
       engineGain.connect(audioCtx.destination);
       engineGain.gain.value = 0.08;
       engineOsc.start();
+
+      // Procedural Tyre Scrub / Screech Synth (Filtered White Noise)
+      if (typeof audioCtx.createBuffer === 'function' && typeof audioCtx.createBufferSource === 'function' && typeof audioCtx.createBiquadFilter === 'function') {
+        const bufferSize = audioCtx.sampleRate * 2;
+        const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const output = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          output[i] = Math.random() * 2 - 1;
+        }
+        const whiteNoise = audioCtx.createBufferSource();
+        whiteNoise.buffer = noiseBuffer;
+        whiteNoise.loop = true;
+
+        tireFilter = audioCtx.createBiquadFilter();
+        tireFilter.type = 'bandpass';
+        tireFilter.frequency.value = 880;
+        tireFilter.Q.value = 4.2;
+
+        tireGain = audioCtx.createGain();
+        tireGain.gain.value = 0.0;
+
+        whiteNoise.connect(tireFilter);
+        tireFilter.connect(tireGain);
+        tireGain.connect(audioCtx.destination);
+        whiteNoise.start();
+      }
+
       audioEnabled = true;
       const btn = document.getElementById('audioBtn');
       if (btn) btn.textContent = '🔊 Sound: ON';
@@ -1789,6 +1958,7 @@ function toggleAudio() {
   } else {
     audioEnabled = !audioEnabled;
     if (engineGain) engineGain.gain.value = audioEnabled ? 0.08 : 0.0;
+    if (tireGain && !audioEnabled) tireGain.gain.value = 0.0;
     document.getElementById('audioBtn').textContent = `🔊 Sound: ${audioEnabled ? 'ON' : 'OFF'}`;
   }
 }
@@ -2099,7 +2269,7 @@ function stepPlayerPhysics(dt) {
   const vLong = car.vx * sinY + car.vz * cosY;
   const vLat  = car.vx * cosY - car.vz * sinY;
 
-  const nearest = findNearestTrackSample(car.x, car.z);
+  const nearest = findNearestTrackSample(car.x, car.z, car.lastTrackIdx);
   car.progressT = nearest.sample.t;
   
   const drsCheck = evaluateDrsEligibility(car.progressT, speedMs);
@@ -2139,16 +2309,24 @@ function stepPlayerPhysics(dt) {
   }
 
   const powerFactor = car.engineAlive ? (0.35 + 0.65 * (car.damageHealth / 100)) : 0;
-  const ersPush = (car.ersActive && car.throttle > 0.1 && car.ersBattery > 0) ? 4200 : 0;
+  // 2026-style 350kW MGU-K (+470 BHP) since no MGU-H
+  const ersPush = (car.ersActive && car.throttle > 0.1 && car.ersBattery > 0) ? 7600 : 0;
   const driveForce = (car.throttle * 12800 + drsMomentumPush + ersPush) * powerFactor;
-  const brakeForce = car.brake * 22000;
+
+  // Aerodynamic Downforce + Compound Grip Scaling (more speed = more vertical load = more cornering & braking grip)
+  const compoundGripMap = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
+  const compoundGrip = compoundGripMap[car.compound] || 1.0;
+  const downforceGripScale = 1.0 + Math.min(0.85, car.downforceN / 9500);
+  const totalGripMult = compoundGrip * downforceGripScale;
+
+  const brakeForce = car.brake * 22000 * Math.min(1.45, downforceGripScale);
 
   const denom = Math.max(Math.abs(vLong), 2.5);
   const slipAngleF = Math.atan2(vLat + car.cgFront * car.yawRate, denom) - car.steerAngle;
   const slipAngleR = Math.atan2(vLat - car.cgRear  * car.yawRate, denom);
 
-  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500;
-  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * (car.handbrake ? 0.35 : 1.1);
+  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500 * totalGripMult;
+  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * totalGripMult * (car.handbrake ? 0.35 : 1.1);
 
   const brakeVecLong = speedMs > 0.3 ? -(vLong / speedMs) * brakeForce : 0;
   const brakeVecLat  = speedMs > 0.3 ? -(vLat  / speedMs) * brakeForce * 1.3 : 0;
@@ -2291,6 +2469,13 @@ function stepPlayerPhysics(dt) {
 
   if (audioEnabled && audioCtx) {
     engineOsc.frequency.setTargetAtTime(45 + (car.rpm / 8600) * 190, audioCtx.currentTime, 0.03);
+    if (tireGain && tireFilter) {
+      const peakSlip = Math.max(slipMagF, slipMagR);
+      const speedGate = THREE.MathUtils.clamp((speedMs - 8) / 22, 0, 1);
+      const scrubLevel = THREE.MathUtils.clamp((peakSlip - 0.24) * 1.45, 0, 1) * speedGate;
+      tireGain.gain.setTargetAtTime(scrubLevel * 0.11, audioCtx.currentTime, 0.04);
+      tireFilter.frequency.setTargetAtTime(740 + peakSlip * 460 + speedGate * 180, audioCtx.currentTime, 0.05);
+    }
   }
 }
 
@@ -2431,7 +2616,7 @@ function updateVisualsAndHUD(dt) {
     if (car.ersActive) {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% DEPLOYING';
       ersStatus.className = 'text-cyan-300 font-black animate-pulse';
-      ersMode.textContent = '⚡ BOOST ENGAGED (+160 BHP)';
+      ersMode.textContent = '⚡ BOOST ENGAGED (+470 BHP)';
       ersMode.className = 'text-cyan-300 font-bold';
     } else if (car.brake > 0.08) {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% RECHARGING';

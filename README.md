@@ -23,10 +23,16 @@
 
 | Game | Theme / Genre | Players | Mode | Highlights |
 | :--- | :--- | :---: | :---: | :--- |
-| **🕵️ Dancing Criminal**<br>*(Hannin wa Odoru)* | Social Deduction & Card Dancing | 3–6 | Solo vs AI / P2P | Unique comic art, physical card flight animations, K-9 sniff picker, Alibi bluffs, and sudden escape finishes! |
-| **👑 Coup: Syndicate** | Political Bluffing & Deception | 2–6 | Solo vs AI / P2P | Circular neon table, 10s challenge timers, assassination shields, Ambassador exchanges, and unblockable coups. |
 | **🚂 Connect 4 America** | Transcontinental Network Strategy | 2 | Solo vs AI / P2P | Interactive GPS relief map across 20 US hubs, BFS quest pathfinding, dynamic 3:5:4:1 card draw odds, and `< 2` remaining routes end trigger. |
+| **💎 Realm of Legend (Splendor)** | Anime Engine Builder | 2 | Solo vs Athena AI / P2P | Collect gem mana, recruit anime champions across 3 tiers, gain noble patronage, and race to 15 prestige points. |
+| **⚪⚫ Go (Baduk / Weiqi)** | Classic Territory Strategy | 2 | P2P | Japanese rules with 6.5 komi, 9x9 / 13x13 / 19x19 boards, byo-yomi clocks, undo, replay, and match archives. |
 | **🎲 Ludo Royale** | Classic Parchisi / Token Race | 2–4 | Solo vs AI / P2P | 52-tile interactive board, bonus rolls on 6, token capture knockouts, safe zones, and smooth 3D dice physics. |
+| **👑 Coup: Syndicate** | Political Bluffing & Deception | 2–6 | Solo vs AI / P2P | Circular neon table, 10s challenge timers, assassination shields, Ambassador exchanges, and unblockable coups. |
+| **🕵️ Dancing Criminal**<br>*(Hannin wa Odoru)* | Social Deduction & Card Dancing | 3–6 | Solo vs AI / P2P | Unique comic art, physical card flight animations, K-9 sniff picker, Alibi bluffs, and sudden escape finishes! |
+| **💎 Heist Royale: Bank Vault** | Simultaneous Bluffing | 3–6 | Solo vs AI / P2P | Secret action selection, greed collisions, EMP and SWAT sabotage; first to bank 15 Gold wins. |
+| **⚡ Buzzer Clash: Trivia Duel** | Live Trivia Buzzer | 2 | Solo vs Bot / P2P | First-to-buzz questions, 15s timer, and a 5s steal window on wrong answers. |
+| **🌌 Stellar Dominion** | 4X Galactic Empires | 2–4 | — | Hex star map, 4-tier tech tree, fleet conquest. **Still under construction — locked on the hub.** |
+| **🏎️ Imti Corsa GT** | 3D GT3 Racing Simulator | 1 | Solo vs AI | Three.js racing sim with slip angles, G-force telemetry, ERS, DRS, damage physics, and touch controls. *(Non-board game area.)* |
 
 ---
 
@@ -55,6 +61,33 @@
 * **Objective:** Navigate all 4 colored tokens around the 52-tile circuit and down your home runway into the center pocket.
 * **Highlights:** Bonus rolls on 6, token knockback captures, protective star safe zones, and automatic bot takeovers.
 
+### 5. 💎 Realm of Legend (`/splendor/`)
+* **Inspiration:** *Splendor*
+* **Objective:** Collect gem mana, recruit anime champions across 3 tiers, and race to 15 prestige points.
+* **Highlights:** Prebuilt bundle, solo vs Athena AI or P2P.
+
+### 6. ⚪⚫ Go (`/go/`)
+* **Inspiration:** *Go / Baduk / Weiqi (Japanese rules)*
+* **Objective:** Surround territory and capture stones. 6.5 komi for White.
+* **Highlights:** 9x9, 13x13, and 19x19 boards, byo-yomi clocks, undo, replay, match archives, and a P2P invite link. Scoring has a separate test file (`go/test-scoring.js`).
+
+### 7. 💎 Heist Royale: Bank Vault (`/heistroyale/`)
+* **Genre:** Original simultaneous blind-action game
+* **Objective:** Pick a secret action each round — crack safes, EMP the room, or call SWAT on rivals. First to bank 15 Gold wins.
+
+### 8. ⚡ Buzzer Clash: Trivia Duel (`/trivia/`)
+* **Genre:** Live 1v1 trivia
+* **Objective:** Buzz in first to answer. A wrong answer opens a 5-second steal window for the other player.
+* **Highlights:** Solo vs a bot of chosen difficulty, or P2P duel.
+
+### 9. 🌌 Stellar Dominion (`/stellar/`)
+* **Genre:** 4X hex strategy. **Locked on the hub page (under construction).**
+* **Structure:** Rules (`rules.js`), hex math (`hex-engine.js`), bot AI (`bot-ai.js`), UI (`game.js`), and a test runner (`test-runner.js`).
+
+### 10. 🏎️ Imti Corsa GT (`/racing/`)
+* **Genre:** 3D GT3 racing simulator (in the "Non-Board Game Area" on the hub).
+* **Highlights:** Three.js graphics, garage/tracks, tire slip, lateral G-force telemetry, ERS battery, DRS, barrier damage, AI opponents, GP weekend mode, and mobile touch controls.
+
 ---
 
 ## 🛠️ Tech Stack & Implementation
@@ -74,6 +107,7 @@
 * **Frontend:** Clean Vanilla JavaScript (ES6+), semantic HTML5, and responsive CSS (zero heavy front-end frameworks like React/Angular needed for ultra-fast load times).
 * **Multiplayer Engine:** Custom-built [`multi-peer-engine.js`](file:///c:/Users/Asus/Downloads/Digital boardgame proj/shared/multi-peer-engine.js) wrapping WebRTC PeerJS to orchestrate real-time host/client room synchronization.
 * **Map Engine:** Leaflet.js rendering OpenStreetMap and Esri World Physical Shaded Relief tiles.
+* **3D Engine:** Three.js (r128 via CDN) for the Imti Corsa GT racing simulator.
 * **Sound & FX:** Procedurally generated sound effects synthesized in real-time via Web Audio API oscillators (no bulky audio files to download).
 
 ---

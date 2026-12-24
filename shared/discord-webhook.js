@@ -1,9 +1,12 @@
 /**
  * Shared Discord Webhook Notifier for Imtiboard
  * Sends rich, stylized Discord embeds when any game concludes!
+ *
+ * The webhook URL is NOT stored in this file. It is read from
+ * window.IMTI_DISCORD_WEBHOOK_URL, which you can set in an optional
+ * shared/discord-config.js file (ignored by git).
+ * See shared/discord-config.example.js for the format.
  */
-
-const DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1562797512811741195/m-LxLfy-IQWvOMUY5ulVTDC89Dm655tlTfgBfN_0JwPEbCMhtjabqZMyWQuPcqdAq0U-";
 
 /**
  * Send Match Results to Discord
@@ -16,7 +19,8 @@ const DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/156279751281174119
  * @param {Array<{name: string, value: string, inline?: boolean}>} options.fields - Detailed stats
  */
 function sendDiscordMatchReport({ gameName, gameIcon, color = 0x38bdf8, winner, summary, fields = [] }) {
-  if (!DISCORD_WEBHOOK_URL) return;
+  const webhookUrl = typeof window !== 'undefined' ? window.IMTI_DISCORD_WEBHOOK_URL : '';
+  if (!webhookUrl) return;
 
   const payload = {
     username: "Imtiboard Arena",
@@ -43,7 +47,7 @@ function sendDiscordMatchReport({ gameName, gameIcon, color = 0x38bdf8, winner, 
     ]
   };
 
-  fetch(DISCORD_WEBHOOK_URL, {
+  fetch(webhookUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
