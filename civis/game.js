@@ -799,9 +799,9 @@ function setQuality(level, silent) {
 // ---- Cached painted board layers ---------------------------------------
 const TAU2 = Math.PI * 2;
 const TERRAIN_STYLE = {
-  plains: { top: '#b9d96c', mid: '#84b64a', bot: '#587f31', edge: '#33511f' },
-  forest: { top: '#6fae5c', mid: '#3f7f3c', bot: '#23502a', edge: '#16351d' },
-  hills: { top: '#c8cc7c', mid: '#8f9c4e', bot: '#5d6931', edge: '#3c451f' },
+  plains: { top: '#dbe67e', mid: '#9cc253', bot: '#628f36', edge: '#33511f' },
+  forest: { top: '#4f8f4c', mid: '#2a6835', bot: '#184222', edge: '#0e2a15' },
+  hills: { top: '#dba966', mid: '#b07a3e', bot: '#7a4e23', edge: '#4a2d12' },
   mountains: { top: '#b3b8a4', mid: '#7c846f', bot: '#4a5345', edge: '#2c332a' },
   crystal: { top: '#a193ea', mid: '#5e4ab5', bot: '#34276f', edge: '#1f1749' },
   desert: { top: '#f2dc9f', mid: '#d9b46d', bot: '#a47c44', edge: '#77572b' }
@@ -923,6 +923,12 @@ function buildTerrainLayer() {
     drawTerrainTile(c, p.x, p.y, U * 0.99, p.h.terrain, civRng(civHash(`${p.h.q},${p.h.r},${p.h.terrain}`)));
   });
 
+  // ---- Resource badges (icon above each number token) ----
+  hexPts.forEach(p => {
+    const t = TERRAINS[p.h.terrain];
+    if (t && t.res) drawResourceBadgePx(c, p.x, p.y, U * 0.99, t.res);
+  });
+
   // ---- Number tokens on top ----
   hexPts.forEach(p => {
     if (p.h.num) drawTokenPx(c, p.x, p.y, U, p.h.num);
@@ -973,40 +979,62 @@ function drawPlainsPx(c, cx, cy, R, rnd) {
     const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.72;
     const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr, br = R * (0.18 + rnd() * 0.22);
     const rg = c.createRadialGradient(x, y, 0, x, y, br);
-    rg.addColorStop(0, rnd() < 0.5 ? 'rgba(224, 242, 156, 0.3)' : 'rgba(52, 104, 36, 0.24)');
+    rg.addColorStop(0, rnd() < 0.5 ? 'rgba(236, 248, 168, 0.34)' : 'rgba(60, 112, 40, 0.24)');
     rg.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = rg;
     c.beginPath(); c.arc(x, y, br, 0, TAU2); c.fill();
   }
-  // Cultivated field on some tiles (Civ-style farm patch)
-  if (rnd() < 0.5) {
-    const fx = cx + (rnd() - 0.5) * R * 0.4;
-    const fy = cy + (rnd() - 0.5) * R * 0.4 + R * 0.12;
-    const fs = R * 0.36, rot = (rnd() - 0.5) * 0.9;
-    c.save();
-    c.translate(fx, fy);
-    c.rotate(rot);
-    roundRectP(c, -fs, -fs * 0.62, fs * 2, fs * 1.24, fs * 0.16);
-    c.fillStyle = '#c79a5b';
-    c.fill();
-    c.strokeStyle = 'rgba(90, 60, 24, 0.55)';
+  // Golden wheat field on EVERY plains tile (clear grain landmark)
+  const fx = cx + (rnd() - 0.5) * R * 0.14;
+  const fy = cy - R * 0.34;
+  const fw = R * 0.58, fh = R * 0.3, rot = (rnd() - 0.5) * 0.28;
+  c.save();
+  c.translate(fx, fy);
+  c.rotate(rot);
+  // soft shadow under field
+  roundRectP(c, -fw + R * 0.03, -fh + R * 0.05, fw * 2, fh * 2, fh * 0.4);
+  c.fillStyle = 'rgba(46, 62, 20, 0.35)';
+  c.fill();
+  // field base
+  roundRectP(c, -fw, -fh, fw * 2, fh * 2, fh * 0.4);
+  const fg = c.createLinearGradient(0, -fh, 0, fh);
+  fg.addColorStop(0, '#f3d268');
+  fg.addColorStop(1, '#c89733');
+  c.fillStyle = fg;
+  c.fill();
+  c.strokeStyle = 'rgba(104, 66, 20, 0.65)';
+  c.lineWidth = Math.max(1, R * 0.022);
+  c.stroke();
+  // crop rows + wheat ears
+  c.save();
+  roundRectP(c, -fw, -fh, fw * 2, fh * 2, fh * 0.4);
+  c.clip();
+  const rows = 4;
+  for (let row = 0; row < rows; row++) {
+    const ry = -fh + (row + 0.5) * (fh * 2 / rows);
+    c.fillStyle = row % 2 ? 'rgba(150, 108, 34, 0.38)' : 'rgba(255, 240, 174, 0.4)';
+    c.fillRect(-fw, ry - fh * 0.13, fw * 2, fh * 0.26);
+    c.strokeStyle = 'rgba(122, 83, 24, 0.85)';
     c.lineWidth = Math.max(1, R * 0.016);
-    c.stroke();
-    c.save();
-    roundRectP(c, -fs, -fs * 0.62, fs * 2, fs * 1.24, fs * 0.16);
-    c.clip();
-    for (let i = -4; i <= 4; i++) {
-      c.fillStyle = i % 2 ? '#9acb50' : '#6fa338';
-      c.fillRect(-fs, i * fs * 0.15 - fs * 0.05, fs * 2, fs * 0.1);
+    for (let x = -fw + R * 0.07; x < fw; x += R * 0.115) {
+      const ox = row % 2 ? R * 0.05 : 0;
+      c.beginPath();
+      c.moveTo(x + ox, ry + fh * 0.12);
+      c.lineTo(x + ox, ry - fh * 0.06);
+      c.stroke();
+      c.fillStyle = '#ffe99c';
+      c.beginPath();
+      c.ellipse(x + ox, ry - fh * 0.1, R * 0.02, R * 0.045, 0, 0, TAU2);
+      c.fill();
     }
-    c.restore();
-    c.restore();
   }
+  c.restore();
+  c.restore();
   // Grass tufts
   c.strokeStyle = 'rgba(44, 88, 28, 0.55)';
   c.lineWidth = Math.max(1, R * 0.02);
   c.lineCap = 'round';
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 12; i++) {
     const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.72;
     const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
     const hgt = R * (0.05 + rnd() * 0.04);
@@ -1029,41 +1057,91 @@ function drawPlainsPx(c, cx, cy, R, rnd) {
 
 function drawTreePx(c, x, y, s) {
   // Shadow
-  c.fillStyle = 'rgba(16, 40, 16, 0.34)';
+  c.fillStyle = 'rgba(10, 30, 12, 0.36)';
   c.beginPath();
-  c.ellipse(x + s * 0.22, y + s * 0.48, s * 0.75, s * 0.3, 0, 0, TAU2);
+  c.ellipse(x + s * 0.2, y + s * 0.52, s * 0.78, s * 0.3, 0, 0, TAU2);
   c.fill();
   // Trunk
   c.fillStyle = '#6b4726';
-  c.fillRect(x - s * 0.1, y + s * 0.02, s * 0.2, s * 0.42);
-  // Canopy (dark -> mid -> light)
-  c.fillStyle = '#1f4d24';
-  c.beginPath(); c.arc(x, y - s * 0.12, s * 0.74, 0, TAU2); c.fill();
-  c.fillStyle = '#2f7a3a';
-  c.beginPath(); c.arc(x - s * 0.14, y - s * 0.26, s * 0.58, 0, TAU2); c.fill();
-  c.fillStyle = '#55a84a';
-  c.beginPath(); c.arc(x - s * 0.28, y - s * 0.42, s * 0.34, 0, TAU2); c.fill();
-  c.fillStyle = 'rgba(180, 230, 140, 0.55)';
-  c.beginPath(); c.arc(x - s * 0.36, y - s * 0.5, s * 0.16, 0, TAU2); c.fill();
+  c.fillRect(x - s * 0.11, y + s * 0.18, s * 0.22, s * 0.44);
+  c.fillStyle = 'rgba(232, 190, 130, 0.35)';
+  c.fillRect(x - s * 0.11, y + s * 0.18, s * 0.08, s * 0.44);
+  // Pine tiers (dark -> light, top to bottom highlight)
+  const tiers = [
+    { w: 0.8, yb: 0.4, h: 0.66, col: '#1b4f25' },
+    { w: 0.62, yb: 0.02, h: 0.6, col: '#2a7335' },
+    { w: 0.44, yb: -0.32, h: 0.54, col: '#3f9445' }
+  ];
+  tiers.forEach((t, i) => {
+    const by = y + s * t.yb;
+    c.beginPath();
+    c.moveTo(x, by - s * t.h);
+    c.lineTo(x + s * t.w, by);
+    c.lineTo(x - s * t.w, by);
+    c.closePath();
+    c.fillStyle = t.col;
+    c.fill();
+    c.strokeStyle = 'rgba(8, 30, 12, 0.5)';
+    c.lineWidth = Math.max(1, s * 0.055);
+    c.lineJoin = 'round';
+    c.stroke();
+    // Lit left side
+    c.beginPath();
+    c.moveTo(x, by - s * t.h);
+    c.lineTo(x - s * t.w, by);
+    c.lineTo(x - s * t.w * 0.18, by);
+    c.closePath();
+    c.fillStyle = 'rgba(160, 226, 138, ' + (0.24 + i * 0.07) + ')';
+    c.fill();
+  });
 }
 
 function drawForestPx(c, cx, cy, R, rnd) {
-  for (let i = 0; i < 4; i++) {
+  // Deep undergrowth so forest is clearly darker than plains
+  for (let i = 0; i < 6; i++) {
     const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.6;
     const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-    const rg = c.createRadialGradient(x, y, 0, x, y, R * 0.36);
-    rg.addColorStop(0, 'rgba(24, 66, 28, 0.35)');
+    const rg = c.createRadialGradient(x, y, 0, x, y, R * 0.42);
+    rg.addColorStop(0, 'rgba(14, 48, 20, 0.48)');
     rg.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = rg;
-    c.beginPath(); c.arc(x, y, R * 0.36, 0, TAU2); c.fill();
+    c.beginPath(); c.arc(x, y, R * 0.42, 0, TAU2); c.fill();
   }
+  // Bigger, denser trees
   const trees = [];
-  for (let i = 0; i < 7; i++) {
-    const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.58;
-    trees.push({ x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr * 0.92, s: R * (0.17 + rnd() * 0.1) });
+  for (let i = 0; i < 8; i++) {
+    const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.54;
+    trees.push({ x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr * 0.94, s: R * (0.26 + rnd() * 0.12) });
   }
   trees.sort((a, b) => a.y - b.y);
   trees.forEach(t => drawTreePx(c, t.x, t.y, t.s));
+}
+
+function drawResourceBadgePx(c, cx, cy, R, res) {
+  const meta = RES_META[res];
+  if (!meta) return;
+  const bx = cx, by = cy - R * 0.46, br = R * 0.2;
+  c.save();
+  c.fillStyle = 'rgba(0, 0, 0, 0.3)';
+  c.beginPath();
+  c.ellipse(bx, by + br * 0.22, br * 1.04, br * 0.94, 0, 0, TAU2);
+  c.fill();
+  const bg = c.createRadialGradient(bx - br * 0.3, by - br * 0.35, br * 0.1, bx, by, br * 1.05);
+  bg.addColorStop(0, '#fff8e6');
+  bg.addColorStop(0.7, '#ecd9ae');
+  bg.addColorStop(1, '#c9a86a');
+  c.beginPath();
+  c.arc(bx, by, br, 0, TAU2);
+  c.fillStyle = bg;
+  c.fill();
+  c.strokeStyle = 'rgba(60, 36, 12, 0.78)';
+  c.lineWidth = Math.max(1.2, R * 0.03);
+  c.stroke();
+  c.font = `${Math.round(br * 1.35)}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(meta.icon, bx, by + br * 0.08);
+  c.restore();
 }
 
 function drawHillPx(c, x, y, w, h) {
@@ -1073,23 +1151,23 @@ function drawHillPx(c, x, y, w, h) {
   c.quadraticCurveTo(x + w * 0.6, y - h * 1.35, x + w, y);
   c.closePath();
   const g = c.createLinearGradient(0, y - h * 1.2, 0, y);
-  g.addColorStop(0, '#d3d98c');
-  g.addColorStop(0.5, '#99a856');
-  g.addColorStop(1, '#5c6a2f');
+  g.addColorStop(0, '#e6b471');
+  g.addColorStop(0.5, '#b97c42');
+  g.addColorStop(1, '#794a22');
   c.fillStyle = g;
   c.fill();
-  c.strokeStyle = 'rgba(40, 52, 20, 0.55)';
+  c.strokeStyle = 'rgba(66, 38, 14, 0.6)';
   c.lineWidth = Math.max(1, w * 0.05);
   c.stroke();
   // Highlight crest
-  c.strokeStyle = 'rgba(242, 246, 190, 0.5)';
+  c.strokeStyle = 'rgba(255, 224, 170, 0.55)';
   c.lineWidth = Math.max(1, w * 0.045);
   c.beginPath();
   c.moveTo(x - w * 0.62, y - h * 0.42);
   c.quadraticCurveTo(x - w * 0.34, y - h * 0.98, x - w * 0.04, y - h * 0.94);
   c.stroke();
-  // Contour shading
-  c.strokeStyle = 'rgba(50, 62, 24, 0.22)';
+  // Clay strata lines
+  c.strokeStyle = 'rgba(90, 52, 20, 0.3)';
   c.lineWidth = Math.max(1, w * 0.035);
   c.beginPath();
   c.moveTo(x - w * 0.45, y - h * 0.12);
@@ -1100,19 +1178,14 @@ function drawHillPx(c, x, y, w, h) {
 function drawHillsPx(c, cx, cy, R, rnd) {
   drawHillPx(c, cx + R * 0.34, cy - R * 0.02, R * 0.46, R * 0.34);
   drawHillPx(c, cx - R * 0.2, cy + R * 0.16, R * 0.64, R * 0.46);
-  // A small tree on the slope
-  drawTreePx(c, cx + R * 0.12, cy + R * 0.26, R * 0.17);
-  // Grass ticks
-  c.strokeStyle = 'rgba(46, 62, 22, 0.5)';
-  c.lineWidth = Math.max(1, R * 0.02);
-  c.lineCap = 'round';
-  for (let i = 0; i < 8; i++) {
-    const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.66;
+  // Small clay mounds
+  c.fillStyle = '#a8683a';
+  for (let i = 0; i < 3; i++) {
+    const a = rnd() * TAU2, rr = Math.sqrt(rnd()) * R * 0.6;
     const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
     c.beginPath();
-    c.moveTo(x, y);
-    c.lineTo(x + R * 0.03, y - R * 0.06);
-    c.stroke();
+    c.ellipse(x, y, R * 0.09, R * 0.055, 0, Math.PI, 0);
+    c.fill();
   }
 }
 
