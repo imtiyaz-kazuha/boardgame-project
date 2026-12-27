@@ -23,18 +23,46 @@ class PeerEngine {
     this.roomId = null;
     this.rawRoomCode = null;
     this._retriedId = false;
+    this._joinTimer = null;
     this._unloadHandler = () => this.destroy();
     window.addEventListener('beforeunload', this._unloadHandler);
   }
 
   _peerConfig() {
+    // Working STUN + public TURN relays, so players on different networks
+    // (mobile data, strict Wi-Fi) can connect through a relay.
     return {
       config: {
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:global.stun.twilio.com:3478' }
-        ]
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          {
+            urls: [
+              'turn:global.relay.metered.ca:80',
+              'turn:global.relay.metered.ca:80?transport=tcp',
+              'turn:global.relay.metered.ca:443',
+              'turn:global.relay.metered.ca:443?transport=tcp'
+            ],
+            username: 'ca48fe25100d69ff2c575841',
+            credential: 'sJLMCiNfVzAgggie'
+          },
+          {
+            urls: [
+              'turn:188.40.107.24:3478?transport=udp',
+              'turn:188.40.107.24:3478?transport=tcp'
+            ],
+            username: 'M9DRVaByiujoXeuYAAAG',
+            credential: 'TpHR9HQNZ8taxjb3'
+          },
+          {
+            urls: 'turn:146.190.244.213:3478?transport=udp',
+            username: 'quickblox',
+            credential: 'baccb97ba2d92d71e26eb9886da5f1e0'
+          }
+        ],
+        iceCandidatePoolSize: 2,
+        sdpSemantics: 'unified-plan'
       }
     };
   }
@@ -120,23 +148,46 @@ class PeerEngine {
   initJoin(roomCode) {
     this.isHost = false;
     const cleanCode = String(roomCode || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
-    this.rawRoomCode = cleanCode;
-    this.roomId = cleanCode.startsWith(this.gamePrefix + '-') ? cleanCode : `${this.gamePrefix}-${cleanCode}`;
+    this.rawRoomCode = cleanCode.startsWith(this.gamePrefix + '-')
+      ? cleanCode.slice(this.gamePrefix.length + 1)
+      : cleanCode;
+    this.roomId = `${this.gamePrefix}-${this.rawRoomCode}`;
+    this._joinAttempt = 0;
+    this._connectToHost();
+  }
 
-    this.onStatus(`Connecting to room ${cleanCode.toUpperCase()}...`);
+  _connectToHost() {
+    if (this._joinTimer) { clearTimeout(this._joinTimer); this._joinTimer = null; }
+    this._joinAttempt = (this._joinAttempt || 0) + 1;
+    const cleanCode = this.rawRoomCode;
+
+    this.onStatus(this._joinAttempt === 1
+      ? `Connecting to room ${cleanCode.toUpperCase()}...`
+      : `Retrying connection to room ${cleanCode.toUpperCase()}...`);
 
     if (this.peer) {
       try { this.peer.destroy(); } catch (e) {}
+      this.peer = null;
     }
+    this.conn = null;
     const peer = this._makePeer(null);
     this.peer = peer;
+    let settled = false;
 
     peer.on('open', (id) => {
       if (this.peer !== peer) return;
       this.peerId = id;
       const connection = peer.connect(this.roomId, { reliable: true });
       this.conn = connection;
+      connection.on('open', () => {
+        settled = true;
+        if (this._joinTimer) { clearTimeout(this._joinTimer); this._joinTimer = null; }
+      });
       this._setupConnListeners(connection);
+      this._joinTimer = setTimeout(() => {
+        if (this.peer !== peer || settled || connection.open) return;
+        this._failJoinAttempt(peer);
+      }, 14000);
     });
 
     peer.on('disconnected', () => {
@@ -146,12 +197,31 @@ class PeerEngine {
 
     peer.on('error', (err) => {
       console.error('Peer error:', err);
+      if (this.peer !== peer) return;
       if (err.type === 'peer-unavailable') {
+        settled = true;
+        if (this._joinTimer) { clearTimeout(this._joinTimer); this._joinTimer = null; }
         this.onStatus(`Room not found! Check the code "${cleanCode.toUpperCase()}" or host connection.`);
+      } else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) {
+        this._failJoinAttempt(peer, 'Cannot reach the matchmaking server. Check your internet connection.');
       } else {
         this.onStatus(`Connection error: ${err.type || err.message}`);
       }
     });
+  }
+
+  _failJoinAttempt(peer, serverMsg) {
+    if (this.peer !== peer) return;
+    if (this._joinTimer) { clearTimeout(this._joinTimer); this._joinTimer = null; }
+    try { peer.destroy(); } catch (e) {}
+    this.peer = null;
+    this.conn = null;
+    if ((this._joinAttempt || 0) < 2) {
+      this.onStatus(serverMsg || 'No answer yet. Trying again...');
+      setTimeout(() => { if (!this.isHost) this._connectToHost(); }, 800);
+    } else {
+      this.onStatus(serverMsg || 'Could not connect to the host. Check the room code and make sure the host is still on the page.');
+    }
   }
 
   _setupConnListeners(conn) {
@@ -186,6 +256,7 @@ class PeerEngine {
   }
 
   destroy() {
+    if (this._joinTimer) { clearTimeout(this._joinTimer); this._joinTimer = null; }
     if (this._unloadHandler) {
       window.removeEventListener('beforeunload', this._unloadHandler);
     }

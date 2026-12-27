@@ -392,7 +392,75 @@ let gameState = {
 // Bot Names
 const BOT_NAMES = ['Inspector Lestrade', 'Sherlock', 'Viper', 'Shadow Rogue', 'Agent Carter', 'Columbo'];
 
-function initGameSession(playerCount = 4, myName = 'Detective Holmes') {
+// ---------------------------------------------------------------------------
+// P2P helpers: the host owns the game; guests mirror its state and send moves.
+// ---------------------------------------------------------------------------
+const CARD_BY_ID = {};
+Object.values(CARDS).forEach(c => { CARD_BY_ID[c.id] = c; });
+
+let lastAnnouncement = '';
+let lastPhaseKey = '';
+
+function isP2PClientGame() {
+  return gameState.mode === 'p2p' && typeof multiPeer !== 'undefined' && !!multiPeer && !multiPeer.isHost;
+}
+
+function cardById(id) {
+  return CARD_BY_ID[id] || CARDS.BOYCOTT;
+}
+
+// Cards hold functions, so send only their ids and rebuild them on arrival.
+function serializeGameState() {
+  return {
+    mode: gameState.mode,
+    playerCount: gameState.playerCount,
+    currentTurn: gameState.currentTurn,
+    isFirstTurn: gameState.isFirstTurn,
+    winnerTeam: gameState.winnerTeam,
+    gameOver: gameState.gameOver,
+    phase: gameState.phase || null,
+    infoTradeChoices: gameState.infoTradeChoices || null,
+    pendingSwap: gameState.pendingSwap || null,
+    endInfo: gameState.endInfo || null,
+    announcement: lastAnnouncement,
+    players: gameState.players.map(p => ({
+      id: p.id,
+      name: p.name,
+      isBot: p.isBot,
+      isAccomplice: p.isAccomplice,
+      hand: p.hand.map(c => c.id)
+    })),
+    discardPile: gameState.discardPile.map(d => ({ cardId: d.card.id, playerId: d.player ? d.player.id : -1 }))
+  };
+}
+
+function hydrateGameState(raw) {
+  if (!raw) return null;
+  const st = Object.assign({}, raw);
+  st.players = (raw.players || []).map(p => ({
+    ...p,
+    hand: (p.hand || []).map(id => cardById(id))
+  }));
+  st.discardPile = (raw.discardPile || []).map(d => ({
+    card: cardById(d.cardId),
+    player: st.players.find(p => p.id === d.playerId) || { id: -1, name: 'Someone' }
+  }));
+  return st;
+}
+
+// Host only: push the current state to every guest.
+function syncGameState() {
+  if (gameState.mode !== 'p2p' || typeof multiPeer === 'undefined' || !multiPeer || !multiPeer.isHost) return;
+  multiPeer.broadcast({ type: 'SYNC_STATE', state: serializeGameState() });
+}
+
+function sendGameIntent(intent) {
+  if (multiPeer && multiPeer.hostConn && multiPeer.hostConn.open) {
+    multiPeer.send({ type: 'INTENT', intent });
+  }
+}
+
+function initGameSession(playerCount = 4, myName = 'Detective Holmes', humanSlots = null) {
   const deck = generateDeck(playerCount);
 
   gameState.playerCount = playerCount;
@@ -401,13 +469,30 @@ function initGameSession(playerCount = 4, myName = 'Detective Holmes') {
   gameState.winnerTeam = null;
   gameState.gameOver = false;
   gameState.pendingModalAction = null;
+  gameState.phase = null;
+  gameState.infoTradeChoices = null;
+  gameState.pendingSwap = null;
+  gameState.endInfo = null;
+  lastPhaseKey = '';
   gameState.players = [];
+
+  const connectedBySeat = {};
+  if (typeof multiPeer !== 'undefined' && multiPeer && multiPeer.isHost) {
+    multiPeer.clientConns.forEach(c => { connectedBySeat[c.playerIndex] = c.name; });
+  }
 
   // Deal 4 cards each
   for (let i = 0; i < playerCount; i++) {
-    const isBot = (gameState.mode === 'ai') ? (i !== 0) : false;
-    const name = i === 0 ? myName : BOT_NAMES[(i - 1) % BOT_NAMES.length];
-    const hand = deck.splice(0, 4);
+    let isBot;
+    if (gameState.mode === 'ai') isBot = (i !== 0);
+    else if (Array.isArray(humanSlots)) isBot = !humanSlots.includes(i);
+    else isBot = false;
+
+    let name;
+    if (i === 0) name = myName;
+    else if (Array.isArray(humanSlots)) name = isBot ? BOT_NAMES[(i - 1) % BOT_NAMES.length] : (connectedBySeat[i] || `Investigator ${i + 1}`);
+    else name = BOT_NAMES[(i - 1) % BOT_NAMES.length];
+    const hand = deck.splice(0, 4).map(c => c);
 
     gameState.players.push({
       id: i,
@@ -435,7 +520,7 @@ function initGameSession(playerCount = 4, myName = 'Detective Holmes') {
   const starter = gameState.players[starterIdx];
   showToast("Crime Scene Discovered!", `${starter.name} holds the First Discovery card and starts the investigation!`, "🔍");
 
-  if (starter.isBot) {
+  if (starter.isBot && !isP2PClientGame()) {
     setTimeout(handleBotTurn, 2200);
   }
 }
@@ -562,6 +647,7 @@ function updateCenterHub() {
 }
 
 function setAnnouncement(text) {
+  lastAnnouncement = text;
   document.getElementById('centerAnnouncement').innerHTML = text;
 }
 
@@ -569,6 +655,10 @@ function setAnnouncement(text) {
 let pendingHumanCardPlayed = null;
 
 function playHumanCard(cardIndex, cardElement) {
+  if (isP2PClientGame()) {
+    sendGameIntent({ kind: 'playCard', cardIndex });
+    return;
+  }
   const me = gameState.players[gameState.myPlayerIdx];
   const card = me.hand.splice(cardIndex, 1)[0];
   playSound('card_play');
@@ -592,6 +682,7 @@ function playHumanCard(cardIndex, cardElement) {
     renderTableLayout();
 
     executeCardEffect(me, card);
+    if (gameState.mode === 'p2p' && !gameState.phase) syncGameState();
   });
 }
 
@@ -629,10 +720,15 @@ function executeCardEffect(actor, card) {
     return;
   }
 
+  const isLocalHuman = !actor.isBot && actor.id === gameState.myPlayerIdx;
+
   // 2. DETECTIVE: Accuse a suspect with <= 3 cards
   if (card.id === 'detective') {
-    if (!actor.isBot) {
+    if (isLocalHuman) {
       openAccuseSuspectModal('detective');
+    } else if (!actor.isBot) {
+      gameState.phase = { type: 'chooseSuspect', actorId: actor.id, actionType: 'detective' };
+      syncGameState();
     } else {
       botExecuteDetective(actor);
     }
@@ -641,8 +737,11 @@ function executeCardEffect(actor, card) {
 
   // 3. POLICE INSPECTOR: Accuse any suspect directly
   if (card.id === 'police') {
-    if (!actor.isBot) {
+    if (isLocalHuman) {
       openAccuseSuspectModal('police');
+    } else if (!actor.isBot) {
+      gameState.phase = { type: 'chooseSuspect', actorId: actor.id, actionType: 'police' };
+      syncGameState();
     } else {
       botExecutePolice(actor);
     }
@@ -651,8 +750,11 @@ function executeCardEffect(actor, card) {
 
   // 4. POLICE DOG: Sniff 1 chosen card from a chosen suspect
   if (card.id === 'police_dog') {
-    if (!actor.isBot) {
+    if (isLocalHuman) {
       openAccuseSuspectModal('police_dog');
+    } else if (!actor.isBot) {
+      gameState.phase = { type: 'chooseSuspect', actorId: actor.id, actionType: 'police_dog' };
+      syncGameState();
     } else {
       botExecuteDog(actor);
     }
@@ -669,8 +771,11 @@ function executeCardEffect(actor, card) {
 
   // 5. WITNESS: Peek at hand
   if (card.id === 'witness') {
-    if (!actor.isBot) {
+    if (isLocalHuman) {
       openWitnessModal();
+    } else if (!actor.isBot) {
+      gameState.phase = { type: 'chooseSuspect', actorId: actor.id, actionType: 'witness' };
+      syncGameState();
     } else {
       botExecuteWitness(actor);
     }
@@ -691,8 +796,11 @@ function executeCardEffect(actor, card) {
 
   // 8. TRADE SECRETS: Swap 1 card with a chosen player
   if (card.id === 'trade_secrets') {
-    if (!actor.isBot) {
+    if (isLocalHuman) {
       openTradeSecretsModal();
+    } else if (!actor.isBot) {
+      gameState.phase = { type: 'chooseSuspect', actorId: actor.id, actionType: 'trade_secrets' };
+      syncGameState();
     } else {
       botExecuteTradeSecrets(actor);
     }
@@ -724,20 +832,23 @@ function nextTurn() {
 
   // Re-render my hand and seats whenever turn advances
   gameState.currentTurn = nextIdx;
+  gameState.phase = null;
+  gameState.pendingSwap = null;
   renderTableLayout();
   renderMyHand();
 
   const nextP = gameState.players[nextIdx];
   setAnnouncement(`It is <strong>${nextP.name}</strong>'s turn to investigate.`);
+  syncGameState();
 
-  if (nextP.isBot) {
+  if (nextP.isBot && !isP2PClientGame()) {
     // Slower, comfortable AI pacing (2.4s) so human can read the played cards and track the state!
     setTimeout(handleBotTurn, 2400);
   }
 }
 
 // Accuse Modal for Detective, Police Inspector & Police Dog
-function openAccuseSuspectModal(actionType) {
+function openAccuseSuspectModal(actionType, remote = false) {
   const modal = document.getElementById('targetPickerModal');
   const title = document.getElementById('targetModalTitle');
   const desc = document.getElementById('targetModalDesc');
@@ -769,12 +880,15 @@ function openAccuseSuspectModal(actionType) {
 
     btn.addEventListener('click', () => {
       modal.style.display = 'none';
+      pendingHumanCardPlayed = null; // Confirmed action!
 
-      if (actionType === 'police_dog') {
+      if (remote) {
+        // Guest: the host resolves the accusation
+        sendGameIntent({ kind: 'pickSuspect', suspectId: p.id });
+      } else if (actionType === 'police_dog') {
         // Dog card selection: let human choose WHICH card of that suspect's hand to sniff!
         openDogCardPicker(p);
       } else {
-        pendingHumanCardPlayed = null; // Confirmed action!
         resolveAccusation(gameState.players[gameState.myPlayerIdx], p, actionType);
       }
     });
@@ -786,7 +900,7 @@ function openAccuseSuspectModal(actionType) {
 }
 
 // Dog Card Picker: Let the player choose which of the suspect's facedown cards to sniff!
-function openDogCardPicker(suspect) {
+function openDogCardPicker(suspect, remote = false) {
   const modal = document.getElementById('targetPickerModal');
   const title = document.getElementById('targetModalTitle');
   const desc = document.getElementById('targetModalDesc');
@@ -807,6 +921,10 @@ function openDogCardPicker(suspect) {
     btn.addEventListener('click', () => {
       modal.style.display = 'none';
       pendingHumanCardPlayed = null;
+      if (remote) {
+        sendGameIntent({ kind: 'pickDogCard', cardIndex: cardIdx });
+        return;
+      }
       resolveDogSniff(gameState.players[gameState.myPlayerIdx], suspect, cardIdx);
     });
 
@@ -917,20 +1035,72 @@ function showIntelModal(titleText, descText, cardsArray, onCloseCallback) {
 
 // Information Trade (Everyone simultaneously passes 1 card to the left)
 function executeInformationTrade(actor = { name: 'Someone' }) {
+  if (isP2PClientGame()) return;
   showToast("🔄 Information Trade!", `Because ${actor.name} played Information Trade, every player must pass 1 card to the left!`, "🔄");
   setAnnouncement(`<strong>${actor.name}</strong> triggered <strong>Information Trade</strong>: Everyone passes 1 card to the left!`);
 
-  // If human has cards, ask human to pick 1 card to pass
-  const me = gameState.players[gameState.myPlayerIdx];
-  if (me.hand.length > 0) {
+  const localIdx = gameState.myPlayerIdx;
+  const need = [];
+  gameState.players.forEach(p => {
+    if (p.hand.length === 0) return;
+    if (!p.isBot) need.push(p.id);
+  });
+  gameState.infoTradeChoices = {};
+  gameState.phase = { type: 'infoTrade', actorId: actor.id, need };
+
+  if (need.includes(localIdx) && gameState.players[localIdx].hand.length > 0) {
     const title = `🔄 Information Trade (${actor.name})`;
     const desc = `Because ${actor.name} played Information Trade, choose 1 card from your hand to pass to your left neighbor:`;
     promptCardPassSelection(title, desc, (chosenCardIdx) => {
-      completeTradeLeft(chosenCardIdx);
+      hostInfoTradeChoose(localIdx, chosenCardIdx);
     });
-  } else {
-    completeTradeLeft(null);
+  } else if (need.length === 0) {
+    hostCompleteInfoTrade();
+    return;
   }
+  syncGameState();
+}
+
+// Host: record one player's chosen card for Information Trade.
+function hostInfoTradeChoose(playerIdx, cardIndex) {
+  if (!gameState.phase || gameState.phase.type !== 'infoTrade') return;
+  gameState.infoTradeChoices = gameState.infoTradeChoices || {};
+  gameState.infoTradeChoices[playerIdx] = cardIndex;
+  const need = gameState.phase.need || [];
+  const allChosen = need.every(id => gameState.infoTradeChoices[id] !== undefined);
+  if (allChosen) {
+    hostCompleteInfoTrade();
+  } else {
+    syncGameState();
+  }
+}
+
+// Host: move every card one seat to the left and end the turn.
+function hostCompleteInfoTrade() {
+  const choices = gameState.infoTradeChoices || {};
+  const passingCards = [];
+  gameState.players.forEach(p => {
+    if (p.hand.length === 0) { passingCards.push(null); return; }
+    if (choices[p.id] !== undefined && p.hand[choices[p.id]] !== undefined) {
+      passingCards.push(p.hand.splice(choices[p.id], 1)[0]);
+    } else {
+      const passIdx = botSelectCardToPass(p);
+      passingCards.push(p.hand.splice(passIdx, 1)[0]);
+    }
+  });
+
+  const total = gameState.players.length;
+  gameState.players.forEach((p, i) => {
+    const cardPassedFromRight = passingCards[(i - 1 + total) % total];
+    if (cardPassedFromRight) p.hand.push(cardPassedFromRight);
+  });
+
+  playSound('pass_card');
+  gameState.phase = null;
+  gameState.infoTradeChoices = null;
+  renderTableLayout();
+  renderMyHand();
+  nextTurn();
 }
 
 function promptCardPassSelection(titleText, descText, onChosen, isCancelable = false) {
@@ -975,38 +1145,14 @@ function promptCardPassSelection(titleText, descText, onChosen, isCancelable = f
   modal.style.display = 'flex';
 }
 
+// Legacy entry point kept for compatibility with older callers.
 function completeTradeLeft(humanChosenIdx) {
-  const passingCards = [];
-
-  gameState.players.forEach(p => {
-    if (p.hand.length === 0) {
-      passingCards.push(null);
-      return;
-    }
-
-    if (p.id === gameState.myPlayerIdx && humanChosenIdx !== null) {
-      passingCards.push(p.hand.splice(humanChosenIdx, 1)[0]);
-    } else {
-      // Bot passes: intelligent selection
-      const passIdx = botSelectCardToPass(p);
-      passingCards.push(p.hand.splice(passIdx, 1)[0]);
-    }
-  });
-
-  // Distribute to left neighbor ((i + 1) % total)
-  const total = gameState.players.length;
-  gameState.players.forEach((p, i) => {
-    // Player i receives the card passed by player (i - 1 + total) % total
-    const cardPassedFromRight = passingCards[(i - 1 + total) % total];
-    if (cardPassedFromRight) {
-      p.hand.push(cardPassedFromRight);
-    }
-  });
-
-  playSound('pass_card');
-  renderTableLayout();
-  renderMyHand();
-  nextTurn();
+  gameState.infoTradeChoices = gameState.infoTradeChoices || {};
+  if (humanChosenIdx !== null && humanChosenIdx !== undefined) {
+    gameState.infoTradeChoices[gameState.myPlayerIdx] = humanChosenIdx;
+  }
+  gameState.phase = { type: 'infoTrade', actorId: gameState.currentTurn, need: Object.keys(gameState.infoTradeChoices).map(Number) };
+  hostCompleteInfoTrade();
 }
 
 // Rumor Exchange (Every player draws 1 random card from player on right)
@@ -1261,7 +1407,7 @@ function botExecuteTradeSecrets(bot) {
   }
   const partner = suspects[Math.floor(Math.random() * suspects.length)];
 
-  // If partner is human player, prompt human to pick a card to give to the bot
+  // If partner is the local human player, prompt them to pick a card to give to the bot
   if (partner.id === gameState.myPlayerIdx) {
     promptCardPassSelection("Trade Secrets", `Because ${bot.name} played Trade Secrets, choose 1 card to trade with them:`, (chosenIdx) => {
       const me = gameState.players[gameState.myPlayerIdx];
@@ -1278,6 +1424,21 @@ function botExecuteTradeSecrets(bot) {
       renderMyHand();
       nextTurn();
     }, false);
+    return;
+  }
+
+  // Remote human partner: the host asks them for a card over the network.
+  if (!partner.isBot) {
+    const botCardIdx0 = botSelectCardToPass(bot);
+    gameState.pendingSwap = {
+      actorId: bot.id,
+      partnerId: partner.id,
+      actorCardId: bot.hand[botCardIdx0] ? bot.hand[botCardIdx0].id : null
+    };
+    gameState.phase = { type: 'tradeGivePartner', actorId: bot.id, partnerId: partner.id };
+    renderTableLayout();
+    renderMyHand();
+    syncGameState();
     return;
   }
 
@@ -1304,9 +1465,11 @@ function botSelectCardToPass(bot) {
 }
 
 // Victory & Game Over Screen
-function endGame(winningTeam, keyPlayer, reason = '') {
+function endGame(winningTeam, keyPlayer, reason = '', fromNetwork = false) {
   gameState.gameOver = true;
   gameState.winnerTeam = winningTeam;
+  gameState.endInfo = { winnerTeam: winningTeam, keyPlayerId: keyPlayer ? keyPlayer.id : -1, reason: reason || '' };
+  if (!fromNetwork) syncGameState();
 
   const modal = document.getElementById('victoryModal');
   const icon = document.getElementById('victoryIcon');
@@ -1453,7 +1616,223 @@ document.getElementById('startAIBtn').addEventListener('click', () => {
 });
 
 // P2P Multiplayer Engine (Using MultiPeerEngine)
+// The host runs the game. Guests mirror host state and send INTENT requests.
 let multiPeer = null;
+
+function handleGameNetData(data, client) {
+  if (!data || !data.type) return;
+  if (data.type === 'SYNC_STATE') {
+    if (multiPeer && !multiPeer.isHost) applyRemoteGameState(data.state);
+    return;
+  }
+  if (data.type === 'INTENT') {
+    if (multiPeer && multiPeer.isHost && client) hostHandleGameIntent(client.playerIndex, data.intent);
+    return;
+  }
+  if (data.type === 'INTEL') {
+    const cards = (data.cards || []).map(id => cardById(id)).filter(Boolean);
+    showIntelModal(data.title || 'Intel', data.desc || '', cards, () => {});
+    return;
+  }
+}
+
+// Guest: mirror the host game state.
+function applyRemoteGameState(raw) {
+  if (!raw) return;
+  const myIdx = multiPeer ? multiPeer.myPlayerIndex : 0;
+  const hydrated = hydrateGameState(raw);
+  if (!hydrated) return;
+  gameState = hydrated;
+  gameState.myPlayerIdx = myIdx;
+  gameState.mode = 'p2p';
+  lobbyModal.style.display = 'none';
+  document.getElementById('centerAnnouncement').innerHTML = gameState.announcement || '';
+  renderTableLayout();
+  renderMyHand();
+  updateCenterHub();
+  if (gameState.gameOver && gameState.endInfo) {
+    if (document.getElementById('victoryModal').style.display !== 'flex') {
+      const kp = gameState.players.find(p => p.id === gameState.endInfo.keyPlayerId) || gameState.players[0];
+      endGame(gameState.endInfo.winnerTeam, kp, gameState.endInfo.reason, true);
+    }
+  } else {
+    handlePhaseUI();
+  }
+}
+
+// Guest: open the picker that matches the host's pending phase.
+function handlePhaseUI() {
+  const ph = gameState.phase || null;
+  const myIdx = gameState.myPlayerIdx;
+  const key = ph ? JSON.stringify(ph) + '|' + myIdx : '';
+  if (key === lastPhaseKey) return;
+  lastPhaseKey = key;
+  const picker = document.getElementById('targetPickerModal');
+  if (!ph) {
+    if (picker) picker.style.display = 'none';
+    return;
+  }
+  if (ph.type === 'chooseSuspect' && ph.actorId === myIdx) {
+    openAccuseSuspectModal(ph.actionType, true);
+  } else if (ph.type === 'dogCard' && ph.actorId === myIdx) {
+    const s = gameState.players[ph.suspectId];
+    if (s) openDogCardPicker(s, true);
+  } else if (ph.type === 'tradeGiveSelf' && ph.actorId === myIdx) {
+    const partner = gameState.players[ph.partnerId];
+    promptCardPassSelection("Trade Secrets", `Choose 1 card to give to ${partner ? partner.name : 'your partner'}:`, (idx) => {
+      sendGameIntent({ kind: 'tradeGiveSelf', cardIndex: idx });
+    }, false);
+  } else if (ph.type === 'tradeGivePartner' && ph.partnerId === myIdx) {
+    const actor = gameState.players[ph.actorId];
+    promptCardPassSelection("Trade Secrets", `${actor ? actor.name : 'Someone'} wants to trade secrets with you. Choose 1 card to give:`, (idx) => {
+      sendGameIntent({ kind: 'tradeGivePartner', cardIndex: idx });
+    }, false);
+  } else if (ph.type === 'infoTrade' && (ph.need || []).includes(myIdx)) {
+    const actor = gameState.players[ph.actorId];
+    promptCardPassSelection(`🔄 Information Trade (${actor ? actor.name : ''})`, `Because ${actor ? actor.name : 'someone'} played Information Trade, choose 1 card from your hand to pass to your left neighbor:`, (idx) => {
+      sendGameIntent({ kind: 'infoTradeCard', cardIndex: idx });
+    }, false);
+  }
+}
+
+// Host: complete a Trade Secrets swap once both cards are known.
+function finishPendingSwap() {
+  const sw = gameState.pendingSwap;
+  if (!sw) return;
+  const actor = gameState.players[sw.actorId];
+  const partner = gameState.players[sw.partnerId];
+  const aIdx = actor ? actor.hand.findIndex(c => c.id === sw.actorCardId) : -1;
+  const pIdx = partner ? partner.hand.findIndex(c => c.id === sw.partnerCardId) : -1;
+  if (actor && partner && aIdx >= 0 && pIdx >= 0) {
+    const aCard = actor.hand.splice(aIdx, 1)[0];
+    const pCard = partner.hand.splice(pIdx, 1)[0];
+    actor.hand.push(pCard);
+    partner.hand.push(aCard);
+    playSound('pass_card');
+    showToast("Secrets Traded", `${actor.name} and ${partner.name} swapped secret cards!`, "🤝");
+  }
+  gameState.pendingSwap = null;
+  gameState.phase = null;
+  renderTableLayout();
+  renderMyHand();
+  nextTurn();
+}
+
+// Host: handle a move request sent by a guest.
+function hostHandleGameIntent(playerIdx, intent) {
+  if (!intent || gameState.gameOver) return;
+  const p = gameState.players[playerIdx];
+  if (!p) return;
+  const ph = gameState.phase || null;
+
+  if (intent.kind === 'playCard') {
+    if (gameState.currentTurn !== playerIdx || ph) return;
+    const card = p.hand[intent.cardIndex];
+    if (!card) return;
+    const legal = gameState.isFirstTurn ? card.id === 'first_discovery' : card.canPlay(p, gameState);
+    if (!legal) return;
+    p.hand.splice(intent.cardIndex, 1);
+    playSound('card_play');
+    gameState.discardPile.push({ card, player: p });
+    gameState.isFirstTurn = false;
+    updateCenterHub();
+    renderTableLayout();
+    renderMyHand();
+    executeCardEffect(p, card);
+    if (gameState.mode === 'p2p' && !gameState.phase) syncGameState();
+    return;
+  }
+
+  if (intent.kind === 'pickSuspect') {
+    if (!ph || ph.type !== 'chooseSuspect' || ph.actorId !== playerIdx) return;
+    const suspect = gameState.players[intent.suspectId];
+    if (!suspect || suspect.id === playerIdx || suspect.hand.length === 0) return;
+    const at = ph.actionType;
+    if (at === 'detective' && suspect.hand.length > 3) return;
+    if (at === 'police_dog') {
+      gameState.phase = { type: 'dogCard', actorId: playerIdx, suspectId: suspect.id };
+      syncGameState();
+      return;
+    }
+    if (at === 'witness') {
+      gameState.phase = null;
+      multiPeer.sendTo(playerIdx, {
+        type: 'INTEL',
+        title: `👁️ Witness: ${suspect.name}'s Hand`,
+        desc: `You secretly interrogated the witness! Here are all cards currently held by ${suspect.name}:`,
+        cards: suspect.hand.map(c => c.id)
+      });
+      nextTurn();
+      return;
+    }
+    if (at === 'trade_secrets') {
+      let partnerCardId = null;
+      if (suspect.isBot) {
+        const gi = botSelectCardToPass(suspect);
+        partnerCardId = suspect.hand[gi] ? suspect.hand[gi].id : null;
+      }
+      gameState.pendingSwap = { actorId: playerIdx, partnerId: suspect.id, actorCardId: null, partnerCardId };
+      gameState.phase = { type: 'tradeGiveSelf', actorId: playerIdx, partnerId: suspect.id };
+      renderTableLayout();
+      renderMyHand();
+      syncGameState();
+      return;
+    }
+    gameState.phase = null;
+    resolveAccusation(p, suspect, at);
+    return;
+  }
+
+  if (intent.kind === 'pickDogCard') {
+    if (!ph || ph.type !== 'dogCard' || ph.actorId !== playerIdx) return;
+    const suspect = gameState.players[ph.suspectId];
+    if (!suspect) return;
+    gameState.phase = null;
+    resolveDogSniff(p, suspect, intent.cardIndex);
+    return;
+  }
+
+  if (intent.kind === 'tradeGiveSelf') {
+    if (!ph || ph.type !== 'tradeGiveSelf' || ph.actorId !== playerIdx) return;
+    const partner = gameState.players[ph.partnerId];
+    const card = p.hand[intent.cardIndex];
+    if (!partner || !card || !gameState.pendingSwap) return;
+    gameState.pendingSwap.actorCardId = card.id;
+    if (partner.isBot) {
+      finishPendingSwap();
+      return;
+    }
+    gameState.phase = { type: 'tradeGivePartner', actorId: ph.actorId, partnerId: partner.id };
+    if (partner.id === gameState.myPlayerIdx) {
+      syncGameState();
+      promptCardPassSelection("Trade Secrets", `${p.name} wants to trade secrets with you. Choose 1 card to give:`, (idx) => {
+        const c = partner.hand[idx];
+        if (c) {
+          gameState.pendingSwap.partnerCardId = c.id;
+          finishPendingSwap();
+        }
+      }, false);
+    } else {
+      syncGameState();
+    }
+    return;
+  }
+
+  if (intent.kind === 'tradeGivePartner') {
+    if (!ph || ph.type !== 'tradeGivePartner' || ph.partnerId !== playerIdx) return;
+    const card = p.hand[intent.cardIndex];
+    if (!card || !gameState.pendingSwap) return;
+    gameState.pendingSwap.partnerCardId = card.id;
+    finishPendingSwap();
+    return;
+  }
+
+  if (intent.kind === 'infoTradeCard') {
+    if (!ph || ph.type !== 'infoTrade' || !(ph.need || []).includes(playerIdx)) return;
+    hostInfoTradeChoose(playerIdx, intent.cardIndex);
+    return;
+  }
+}
 
 document.getElementById('hostRoomBtn').addEventListener('click', () => {
   const nick = document.getElementById('playerNameInput').value.trim() || 'Detective Host';
@@ -1469,15 +1848,9 @@ document.getElementById('hostRoomBtn').addEventListener('click', () => {
     onPlayerJoin: (client) => {
       showToast("Player Joined!", `${client.name || 'Suspect'} entered the investigation room!`, "👋");
     },
-    onData: (data) => {
-      if (data.type === 'SYNC_STATE') {
-        gameState = data.state;
-        renderTableLayout();
-        renderMyHand();
-        updateCenterHub();
-      }
-    }
+    onData: handleGameNetData
   });
+  multiPeer.myName = nick;
 
   const code = multiPeer.initHost();
   document.getElementById('hostWaitingArea').style.display = 'block';
@@ -1488,10 +1861,16 @@ document.getElementById('hostRoomBtn').addEventListener('click', () => {
 document.getElementById('startMultiplayerBtn').addEventListener('click', () => {
   const nick = document.getElementById('playerNameInput').value.trim() || 'Detective Host';
   lobbyModal.style.display = 'none';
-  initGameSession(4, nick);
+  // Real connected guests get their seats; the empty seats become bots.
+  const slots = [0];
   if (multiPeer) {
-    multiPeer.broadcast({ type: 'SYNC_STATE', state: gameState });
+    multiPeer.myName = nick;
+    multiPeer.clientConns.forEach(c => { if (c.playerIndex > 0 && c.playerIndex < 4) slots.push(c.playerIndex); });
   }
+  gameState.mode = 'p2p';
+  gameState.myPlayerIdx = 0;
+  initGameSession(4, nick, slots);
+  syncGameState();
 });
 
 document.getElementById('joinRoomBtn').addEventListener('click', () => {
@@ -1507,15 +1886,7 @@ document.getElementById('joinRoomBtn').addEventListener('click', () => {
     onStatus: (msg) => {
       document.getElementById('joinStatusText').textContent = msg;
     },
-    onData: (data) => {
-      if (data.type === 'SYNC_STATE') {
-        lobbyModal.style.display = 'none';
-        gameState = data.state;
-        renderTableLayout();
-        renderMyHand();
-        updateCenterHub();
-      }
-    }
+    onData: handleGameNetData
   });
   multiPeer.initJoin(code, nick);
 });
