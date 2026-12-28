@@ -91,6 +91,33 @@ let vfxCanvas, vfxCtx;
 let activeParticles = [];
 let peerEngine = null;
 let reactionCountdownTimer = null;
+let pendingCardLoss = null; // host only: { playerIdx, callback } while a guest picks a card to lose
+
+// ---------------------------------------------------------------------------
+// P2P helpers (host is the single game authority; guests mirror its state)
+// ---------------------------------------------------------------------------
+function isP2PClient() {
+  return coupState.mode === 'p2p' && !!peerEngine && !peerEngine.isHost;
+}
+
+function syncCoupState() {
+  if (coupState.mode !== 'p2p' || !peerEngine || !peerEngine.isHost) return;
+  peerEngine.send({ type: 'STATE_SYNC', state: JSON.parse(JSON.stringify(coupState)) });
+}
+
+function sendCoupIntent(intent) {
+  if (peerEngine && peerEngine.hostConn && peerEngine.hostConn.open) {
+    peerEngine.send({ type: 'INTENT', intent });
+  }
+}
+
+function doCoupAction(actionType, targetIdx = null) {
+  if (isP2PClient()) {
+    sendCoupIntent({ kind: 'action', actionType, targetIdx });
+    return;
+  }
+  executeActionPrompt(coupState.myPlayerIdx, actionType, targetIdx);
+}
 
 // Audio Sound Synthesis using Web Audio API (Zero downloads / Zero latency)
 let audioCtx = null;
@@ -159,7 +186,7 @@ function resizeVfxCanvas() {
 }
 
 // Start New Match
-function startMatch(totalPlayers = 6, humanCount = 1) {
+function startMatch(totalPlayers = 6, humanCount = 1, humanSlots = null) {
   const deck = createCoupDeck();
   const nick = document.getElementById('nicknameInput').value.trim() || 'Agent-1';
 
@@ -170,13 +197,23 @@ function startMatch(totalPlayers = 6, humanCount = 1) {
   coupState.winner = null;
   coupState.pendingAction = null;
   coupState.reactionState = null;
+  coupState.awaitingCardLoss = null;
+  coupState.awaitingExchange = null;
+  pendingCardLoss = null;
 
   const botNames = ['NeonCipher', 'ViperX', 'BaronBlade', 'GhostOperative', 'NyxSyndicate'];
+  const connectedBySeat = {};
+  if (peerEngine && peerEngine.isHost) {
+    peerEngine.clientConns.forEach(c => { connectedBySeat[c.playerIndex] = c.name; });
+  }
 
   coupState.players = [];
   for (let i = 0; i < totalPlayers; i++) {
-    const isHuman = (i < humanCount);
-    const pName = (i === 0) ? nick : (isHuman ? `Agent-${i + 1}` : botNames[(i - 1) % botNames.length]);
+    const isHuman = Array.isArray(humanSlots) ? humanSlots.includes(i) : (i < humanCount);
+    let pName;
+    if (i === 0) pName = nick;
+    else if (Array.isArray(humanSlots)) pName = isHuman ? (connectedBySeat[i] || `Agent-${i + 1}`) : botNames[(i - 1) % botNames.length];
+    else pName = isHuman ? `Agent-${i + 1}` : botNames[(i - 1) % botNames.length];
     const card1 = { ...coupState.deck.pop(), isAlive: true };
     const card2 = { ...coupState.deck.pop(), isAlive: true };
 
@@ -196,7 +233,7 @@ function startMatch(totalPlayers = 6, humanCount = 1) {
   const activeP = coupState.players[coupState.currentTurn];
   setCenterPrompt(`Match initiated! It is <strong>${activeP.name}</strong>'s turn.`);
 
-  if (activeP.isBot) {
+  if (activeP.isBot && !isP2PClient()) {
     setTimeout(handleBotTurn, 900);
   }
 }
@@ -472,6 +509,7 @@ function triggerChallengeSplash(title, subtitle, icon = '⚔️', isSuccess = fa
 // Start Reaction Window (Challenge or Block) with 10-Second Countdown & Specific Descriptions
 function startReactionPhase(stage) {
   clearReactionTimer();
+  const isClient = isP2PClient();
   coupState.reactionState = { stage, secondsRemaining: 10 };
   const action = coupState.pendingAction;
   const actor = coupState.players[action.actorIdx];
@@ -479,9 +517,14 @@ function startReactionPhase(stage) {
   const me = coupState.players[coupState.myPlayerIdx];
   const amIAlive = !isPlayerDead(me);
 
-  // Clear previous reaction tags
-  coupState.players.forEach(p => p.currentReaction = null);
+  // Clear previous reaction tags (host only; guests mirror the host state)
+  if (!isClient) coupState.players.forEach(p => p.currentReaction = null);
   renderTableLayout();
+  if (isClient && me && me.currentReaction) {
+    const b = document.getElementById('reactionBanner');
+    if (b) b.style.display = 'none';
+    return;
+  }
 
   const banner = document.getElementById('reactionBanner');
   const btnChallenge = document.getElementById('btnChallenge');
@@ -598,12 +641,15 @@ function startReactionPhase(stage) {
     if (seconds <= 0) {
       clearReactionTimer();
       banner.style.display = 'none';
-      onReactionTimeout(stage);
+      if (!isClient) onReactionTimeout(stage);
     }
   }, 1000);
 
   // Trigger Autonomous Bots Reaction checks (they think for 2.2 - 3.5s to let human read!)
-  evaluateBotReactions(stage);
+  if (!isClient) {
+    evaluateBotReactions(stage);
+    syncCoupState();
+  }
 }
 
 // When 10-second reaction window expires without challenge:
@@ -623,6 +669,7 @@ function onReactionTimeout(stage) {
 
 // Autonomous Bot Reaction Evaluation (slower paced to let human think)
 function evaluateBotReactions(stage) {
+  if (isP2PClient()) return;
   const action = coupState.pendingAction;
   const livingBots = coupState.players.filter(p => p.isBot && !isPlayerDead(p) && p.id !== action.actorIdx);
 
@@ -638,6 +685,7 @@ function evaluateBotReactions(stage) {
           renderTableLayout();
           clearReactionTimer();
           document.getElementById('reactionBanner').style.display = 'none';
+          syncCoupState();
 
           triggerChallengeSplash(`CHALLENGE DECLARED!`, `${bot.name} called ${coupState.players[action.actorIdx].name}'s bluff!`, '⚔️', false);
 
@@ -670,19 +718,22 @@ function evaluateBotReactions(stage) {
         b.currentReaction = { text: '✓ ALLOW', bg: '#065f46', border: '#10b981' };
       });
       renderTableLayout();
+      syncCoupState();
 
-      // Immediate continuation if all living players (including human) have allowed:
-      const me = coupState.players[coupState.myPlayerIdx];
-      const humanHasAllowed = isPlayerDead(me) || action.actorIdx === me.id || me.currentReaction?.text === '✓ ALLOW';
+      // Immediate continuation if all living humans have allowed:
+      const pendingHumans = coupState.players.filter(h => !h.isBot && !isPlayerDead(h) && h.id !== action.actorIdx && !h.currentReaction);
 
-      if (!canHumanReact || humanHasAllowed) {
+      if (pendingHumans.length === 0) {
         clearReactionTimer();
         document.getElementById('reactionBanner').style.display = 'none';
+        syncCoupState();
         setTimeout(() => {
           if (coupState.pendingAction) {
             applyActionEffect(action);
           }
         }, 500);
+      } else {
+        syncCoupState();
       }
 
     } else if (stage === 'block_challenge') {
@@ -693,6 +744,7 @@ function evaluateBotReactions(stage) {
           renderTableLayout();
           clearReactionTimer();
           document.getElementById('reactionBanner').style.display = 'none';
+          syncCoupState();
 
           triggerChallengeSplash(`BLOCK CHALLENGED!`, `${bot.name} challenged ${coupState.players[action.blockedBy].name}'s ${action.blockRole.name}!`, '⚔️', false);
 
@@ -714,18 +766,21 @@ function evaluateBotReactions(stage) {
         }
       });
       renderTableLayout();
+      syncCoupState();
 
-      // Immediate continuation if all living players have allowed the block
-      const me = coupState.players[coupState.myPlayerIdx];
-      const humanHasAllowedBlock = isPlayerDead(me) || action.blockedBy === me.id || me.currentReaction?.text === '✓ ALLOW';
+      // Immediate continuation if all living humans have allowed the block
+      const pendingHumans = coupState.players.filter(h => !h.isBot && !isPlayerDead(h) && h.id !== action.blockedBy && !h.currentReaction);
 
-      if (!canHumanReact || humanHasAllowedBlock) {
+      if (pendingHumans.length === 0) {
         clearReactionTimer();
         document.getElementById('reactionBanner').style.display = 'none';
+        syncCoupState();
         setTimeout(() => {
           showToast("Block Unchallenged", `Block held! Action was prevented.`, "🛡️");
           finishActionTurn();
         }, 500);
+      } else {
+        syncCoupState();
       }
     }
   }, 2400); // 2.4s thinking delay gives human plenty of time to read and challenge!
@@ -872,9 +927,7 @@ function applyActionEffect(action) {
       finishActionTurn();
     });
   } else if (action.actionType === 'exchange') {
-    if (action.actorIdx === coupState.myPlayerIdx) {
-      openAmbassadorModal();
-    } else {
+    if (actor.isBot) {
       // Bot ambassador: randomly swaps with court deck
       const bot = actor;
       const drawn = [coupState.deck.pop(), coupState.deck.pop()];
@@ -893,8 +946,53 @@ function applyActionEffect(action) {
       });
       showToast("Ambassador Exchange", `${bot.name} exchanged influence cards with the court deck.`, "🔍");
       finishActionTurn();
+    } else {
+      // Human ambassador (host or remote guest): host deals 2 cards, the player keeps theirs.
+      startExchangeFor(actor.id);
     }
   }
+}
+
+// Host: deal 2 cards for a human ambassador exchange and wait for their choice.
+function startExchangeFor(playerIdx) {
+  const p = coupState.players[playerIdx];
+  const livingCards = p.cards.filter(c => c.isAlive);
+  const drawn = [coupState.deck.pop(), coupState.deck.pop()];
+  coupState.awaitingExchange = { playerIdx, drawn: drawn.map(c => ({ ...c })), keepCount: livingCards.length };
+  if (!isP2PClient() && playerIdx === coupState.myPlayerIdx) {
+    openAmbassadorModal();
+  }
+  syncCoupState();
+}
+
+// Host: apply the kept card ids chosen by the exchanging player.
+function applyExchangeKeep(playerIdx, keptIds) {
+  const ax = coupState.awaitingExchange;
+  if (!ax || ax.playerIdx !== playerIdx) return;
+  const p = coupState.players[playerIdx];
+  const livingCards = p.cards.filter(c => c.isAlive);
+  const allPool = [...livingCards, ...ax.drawn];
+  const kept = [];
+  (keptIds || []).forEach(id => {
+    const card = allPool.find(c => c.id === id && !kept.includes(c));
+    if (card && kept.length < livingCards.length) kept.push(card);
+  });
+  allPool.forEach(c => {
+    if (kept.length < livingCards.length && !kept.includes(c)) kept.push(c);
+  });
+  allPool.forEach(c => { if (!kept.includes(c)) coupState.deck.push(c); });
+  coupState.deck = shuffleDeck(coupState.deck);
+  let k = 0;
+  p.cards.forEach((c, idx) => {
+    if (c.isAlive) p.cards[idx] = { ...kept[k++], isAlive: true };
+  });
+  coupState.awaitingExchange = null;
+  const modal = document.getElementById('exchangeModal');
+  if (modal) modal.style.display = 'none';
+  if (!isP2PClient()) renderMyHand();
+  showToast("Exchange Complete", "Cards swapped with the court deck.", "🔍");
+  syncCoupState();
+  finishActionTurn();
 }
 
 // Trigger Loss of 1 Influence Card
@@ -907,6 +1005,9 @@ function triggerCardLoss(playerIdx, callback) {
     return;
   }
 
+  // Only the host (or solo) resolves card loss
+  if (isP2PClient()) return;
+
   // If only 1 living card, auto-eliminate it
   if (livingCards.length === 1) {
     livingCards[0].isAlive = false;
@@ -914,14 +1015,32 @@ function triggerCardLoss(playerIdx, callback) {
     return;
   }
 
-  // Human player gets choice modal
   if (playerIdx === coupState.myPlayerIdx) {
+    // Local human gets the choice modal
     openCardLossModal(callback);
+  } else if (!p.isBot) {
+    // Remote human: publish the prompt and wait for their pick
+    pendingCardLoss = { playerIdx, callback };
+    coupState.awaitingCardLoss = { playerIdx };
+    syncCoupState();
   } else {
     // Bot selects a card to lose (sacrifices duplicate or lower value)
     livingCards[0].isAlive = false;
     onCardEliminated(playerIdx, livingCards[0], callback);
   }
+}
+
+// Host: apply a remote human's card loss pick.
+function hostApplyCardLossChoice(playerIdx, cardIdx) {
+  if (!pendingCardLoss || pendingCardLoss.playerIdx !== playerIdx) return;
+  const p = coupState.players[playerIdx];
+  const card = p && p.cards[cardIdx];
+  if (!card || !card.isAlive) return;
+  const cb = pendingCardLoss.callback;
+  pendingCardLoss = null;
+  coupState.awaitingCardLoss = null;
+  card.isAlive = false;
+  onCardEliminated(playerIdx, card, cb);
 }
 
 function onCardEliminated(playerIdx, deadCard, callback) {
@@ -936,12 +1055,14 @@ function onCardEliminated(playerIdx, deadCard, callback) {
   renderTableLayout();
   renderMyHand();
   checkVictory();
+  syncCoupState();
 
   if (callback) setTimeout(callback, 800);
 }
 
 // Finish Current Turn & Pass to Next Living Player
 function finishActionTurn() {
+  if (isP2PClient()) return;
   clearReactionTimer();
   document.getElementById('reactionBanner').style.display = 'none';
   coupState.pendingAction = null;
@@ -962,8 +1083,9 @@ function finishActionTurn() {
 
   const nextP = coupState.players[coupState.currentTurn];
   setCenterPrompt(`It is <strong>${nextP.name}</strong>'s turn.`);
+  syncCoupState();
 
-  if (nextP.isBot) {
+  if (nextP.isBot && !isP2PClient()) {
     // Slower, deliberate pacing for AI turns (2.2s) with current turn highlight
     setTimeout(handleBotTurn, 2200);
   }
@@ -971,6 +1093,7 @@ function finishActionTurn() {
 
 // Autonomous Bot Turn Decision Making
 function handleBotTurn() {
+  if (isP2PClient()) return;
   if (coupState.winner || coupState.pendingAction) return;
   const botIdx = coupState.currentTurn;
   const bot = coupState.players[botIdx];
@@ -1023,27 +1146,36 @@ function handleBotTurn() {
   executeActionPrompt(botIdx, 'income');
 }
 
+// Draw the victory modal for the given winner
+function showCoupVictory(winnerIdx) {
+  const winner = coupState.players[winnerIdx];
+  if (!winner) return;
+  const modal = document.getElementById('victoryModal');
+  document.getElementById('victoryWinnerTitle').textContent = `${winner.name} Reigns Supreme!`;
+  document.getElementById('victoryWinnerSubtitle').textContent = `With unmatched cunning and deception, ${winner.name} eliminated all other syndicate agents!`;
+  modal.style.display = 'flex';
+  spawnVictoryConfetti();
+}
+
 // Check Victory Condition (Last player alive)
 function checkVictory() {
+  if (isP2PClient()) return false;
   const living = coupState.players.filter(p => !isPlayerDead(p));
   if (living.length === 1) {
     coupState.winner = living[0].id;
     const winner = living[0];
     showToast("👑 SYNDICATE WON!", `${winner.name} eliminated all rivals and seized total control of the syndicate!`, "🏆");
-
-    const modal = document.getElementById('victoryModal');
-    document.getElementById('victoryWinnerTitle').textContent = `${winner.name} Reigns Supreme!`;
-    document.getElementById('victoryWinnerSubtitle').textContent = `With unmatched cunning and deception, ${winner.name} eliminated all other syndicate agents!`;
-    modal.style.display = 'flex';
-    spawnVictoryConfetti();
-
+    syncCoupState();
+    showCoupVictory(winner.id);
     return true;
   }
   return false;
 }
 
-// Ambassador Modal Logic
+// Ambassador Modal Logic (reads the 2 dealt cards from state.awaitingExchange)
 function openAmbassadorModal() {
+  const ax = coupState.awaitingExchange;
+  if (!ax) return;
   const modal = document.getElementById('exchangeModal');
   const container = document.getElementById('exchangeCardsContainer');
   const btn = document.getElementById('confirmExchangeBtn');
@@ -1051,13 +1183,13 @@ function openAmbassadorModal() {
 
   const me = coupState.players[coupState.myPlayerIdx];
   const livingCards = me.cards.filter(c => c.isAlive);
-  const neededKeepCount = livingCards.length;
+  const neededKeepCount = ax.keepCount || livingCards.length;
   document.getElementById('keepCountLabel').textContent = neededKeepCount;
 
-  // Draw 2 new cards from deck
-  const drawn = [coupState.deck.pop(), coupState.deck.pop()];
+  const drawn = ax.drawn || [];
   const allPool = [...livingCards, ...drawn];
   const selectedCards = [];
+  btn.disabled = true;
 
   allPool.forEach((card, idx) => {
     const cardEl = document.createElement('div');
@@ -1089,24 +1221,13 @@ function openAmbassadorModal() {
   });
 
   btn.onclick = () => {
-    // Return non-selected cards to court deck
-    allPool.forEach(c => {
-      if (!selectedCards.includes(c)) coupState.deck.push(c);
-    });
-    coupState.deck = shuffleDeck(coupState.deck);
-
-    // Apply kept cards to hand
-    let sIdx = 0;
-    me.cards.forEach((c, idx) => {
-      if (c.isAlive) {
-        me.cards[idx] = { ...selectedCards[sIdx++], isAlive: true };
-      }
-    });
-
+    const keptIds = selectedCards.map(c => c.id);
     modal.style.display = 'none';
-    renderMyHand();
-    showToast("Exchange Complete", "Cards swapped with the court deck.", "🔍");
-    finishActionTurn();
+    if (isP2PClient()) {
+      sendCoupIntent({ kind: 'exchangeKeep', ids: keptIds });
+      return;
+    }
+    applyExchangeKeep(coupState.myPlayerIdx, keptIds);
   };
 
   modal.style.display = 'flex';
@@ -1132,8 +1253,12 @@ function openCardLossModal(callback) {
     `;
 
     cardEl.addEventListener('click', () => {
-      card.isAlive = false;
       modal.style.display = 'none';
+      if (isP2PClient()) {
+        sendCoupIntent({ kind: 'loseCard', cardIdx: idx });
+        return;
+      }
+      card.isAlive = false;
       onCardEliminated(coupState.myPlayerIdx, card, callback);
     });
 
@@ -1178,26 +1303,26 @@ function setCenterPrompt(html) {
 
 // UI Event Listeners
 function setupUIEventListeners() {
-  document.getElementById('actIncome').addEventListener('click', () => executeActionPrompt(coupState.myPlayerIdx, 'income'));
-  document.getElementById('actForeignAid').addEventListener('click', () => executeActionPrompt(coupState.myPlayerIdx, 'foreign_aid'));
-  document.getElementById('actTax').addEventListener('click', () => executeActionPrompt(coupState.myPlayerIdx, 'tax'));
-  document.getElementById('actExchange').addEventListener('click', () => executeActionPrompt(coupState.myPlayerIdx, 'exchange'));
+  document.getElementById('actIncome').addEventListener('click', () => doCoupAction('income'));
+  document.getElementById('actForeignAid').addEventListener('click', () => doCoupAction('foreign_aid'));
+  document.getElementById('actTax').addEventListener('click', () => doCoupAction('tax'));
+  document.getElementById('actExchange').addEventListener('click', () => doCoupAction('exchange'));
 
   document.getElementById('actSteal').addEventListener('click', () => {
     openTargetPicker("Select Player to Steal 2 Coins From", (targetId) => {
-      executeActionPrompt(coupState.myPlayerIdx, 'steal', targetId);
+      doCoupAction('steal', targetId);
     });
   });
 
   document.getElementById('actAssassinate').addEventListener('click', () => {
     openTargetPicker("Select Target for Assassination (Pay 3c)", (targetId) => {
-      executeActionPrompt(coupState.myPlayerIdx, 'assassinate', targetId);
+      doCoupAction('assassinate', targetId);
     });
   });
 
   document.getElementById('actCoup').addEventListener('click', () => {
     openTargetPicker("Launch Unblockable Coup (Pay 7c)", (targetId) => {
-      executeActionPrompt(coupState.myPlayerIdx, 'coup', targetId);
+      doCoupAction('coup', targetId);
     });
   });
 
@@ -1205,21 +1330,9 @@ function setupUIEventListeners() {
   document.getElementById('btnChallenge').addEventListener('click', () => {
     clearReactionTimer();
     document.getElementById('reactionBanner').style.display = 'none';
-    const action = coupState.pendingAction;
-    if (!action) return;
-    if (coupState.reactionState.stage === 'action_challenge_or_block') {
-      resolveChallenge(coupState.myPlayerIdx, action.actorIdx, action.claimedRole, () => {
-        finishActionTurn();
-      }, () => {
-        applyActionEffect(action);
-      });
-    } else if (coupState.reactionState.stage === 'block_challenge') {
-      resolveChallenge(coupState.myPlayerIdx, action.blockedBy, action.blockRole, () => {
-        applyActionEffect(action);
-      }, () => {
-        finishActionTurn();
-      });
-    }
+    if (!coupState.pendingAction) return;
+    if (isP2PClient()) { sendCoupIntent({ kind: 'challenge' }); return; }
+    hostHandleChallenge(coupState.myPlayerIdx);
   });
 
   // Block Button Listeners with specific role declarations
@@ -1229,8 +1342,10 @@ function setupUIEventListeners() {
     btn.addEventListener('click', () => {
       clearReactionTimer();
       document.getElementById('reactionBanner').style.display = 'none';
-      const action = coupState.pendingAction;
-      if (!action) return;
+      if (!coupState.pendingAction) return;
+      if (isP2PClient()) { sendCoupIntent({ kind: 'block', roleKey: role.key }); return; }
+      const p = coupState.players[coupState.myPlayerIdx];
+      p.currentReaction = { text: `🛡️ ${role.name}`, bg: '#7c3aed', border: '#a855f7' };
       declareBlock(coupState.myPlayerIdx, role);
     });
   };
@@ -1243,49 +1358,9 @@ function setupUIEventListeners() {
   document.getElementById('btnPass').addEventListener('click', () => {
     clearReactionTimer();
     document.getElementById('reactionBanner').style.display = 'none';
-    const action = coupState.pendingAction;
-    if (!action) return;
-
-    // Mark Human Player as ALLOW
-    const me = coupState.players[coupState.myPlayerIdx];
-    me.currentReaction = { text: '✓ ALLOW', bg: '#065f46', border: '#10b981' };
-    renderTableLayout();
-
-    if (coupState.reactionState.stage === 'action_challenge_or_block') {
-      if (action.blockedBy === null) {
-        // Human allowed the action! Check if all living bots also allowed it
-        const livingBots = coupState.players.filter(p => p.isBot && !isPlayerDead(p) && p.id !== action.actorIdx);
-        const allBotsAllowed = livingBots.every(b => b.currentReaction?.text === '✓ ALLOW');
-
-        if (allBotsAllowed || livingBots.length === 0) {
-          // Everyone living has allowed! Continue immediately without waiting out any timer!
-          showToast("All Players Allowed", "No challenges declared. Action executing immediately!", "✓");
-          applyActionEffect(action);
-        } else {
-          // If bots haven't finished thinking yet, let bot evaluation complete or auto-resolve
-          setTimeout(() => {
-            if (coupState.pendingAction && coupState.pendingAction.blockedBy === null) {
-              applyActionEffect(action);
-            }
-          }, 600);
-        }
-      }
-    } else {
-      // In block challenge: Human passes on challenging the block
-      const livingBots = coupState.players.filter(p => p.isBot && !isPlayerDead(p) && p.id !== action.blockedBy);
-      const allBotsAllowed = livingBots.every(b => b.currentReaction?.text === '✓ ALLOW');
-
-      if (allBotsAllowed || livingBots.length === 0) {
-        showToast("Block Allowed", "Block held uncontested! Action prevented.", "🛡️");
-        finishActionTurn();
-      } else {
-        setTimeout(() => {
-          if (coupState.pendingAction) {
-            finishActionTurn();
-          }
-        }, 600);
-      }
-    }
+    if (!coupState.pendingAction) return;
+    if (isP2PClient()) { sendCoupIntent({ kind: 'pass' }); return; }
+    hostHandlePass(coupState.myPlayerIdx);
   });
 
   // Modals & Navigation
@@ -1299,6 +1374,96 @@ function setupUIEventListeners() {
   };
 
   setupLobbyEvents();
+}
+
+// ---------------------------------------------------------------------------
+// Host-side reaction handlers (shared by local host and guest intents)
+// ---------------------------------------------------------------------------
+function hostHandleChallenge(playerIdx) {
+  const action = coupState.pendingAction;
+  const rs = coupState.reactionState;
+  if (!action || !rs) return;
+  const p = coupState.players[playerIdx];
+  if (!p || isPlayerDead(p)) return;
+  const stage = rs.stage;
+  if (stage === 'action_challenge_or_block') {
+    if (action.actorIdx === playerIdx || !action.canBeChallenged || !action.claimedRole) return;
+    p.currentReaction = { text: '⚔️ CHALLENGE!', bg: '#dc2626', border: '#ef4444' };
+    renderTableLayout();
+    clearReactionTimer();
+    document.getElementById('reactionBanner').style.display = 'none';
+    syncCoupState();
+    resolveChallenge(playerIdx, action.actorIdx, action.claimedRole, () => {
+      finishActionTurn();
+    }, () => {
+      applyActionEffect(action);
+    });
+  } else if (stage === 'block_challenge') {
+    if (action.blockedBy === playerIdx || !action.blockRole) return;
+    p.currentReaction = { text: '⚔️ CHALLENGE!', bg: '#dc2626', border: '#ef4444' };
+    renderTableLayout();
+    clearReactionTimer();
+    document.getElementById('reactionBanner').style.display = 'none';
+    syncCoupState();
+    resolveChallenge(playerIdx, action.blockedBy, action.blockRole, () => {
+      applyActionEffect(action);
+    }, () => {
+      finishActionTurn();
+    });
+  }
+}
+
+function hostHandleBlock(playerIdx, roleKey) {
+  const action = coupState.pendingAction;
+  const rs = coupState.reactionState;
+  if (!action || !rs || rs.stage !== 'action_challenge_or_block') return;
+  const role = Object.values(ROLES).find(r => r.key === roleKey);
+  if (!role) return;
+  const p = coupState.players[playerIdx];
+  if (!p || isPlayerDead(p) || action.actorIdx === playerIdx) return;
+  if (action.actionType === 'steal') {
+    if (action.targetIdx !== playerIdx || (role.key !== 'captain' && role.key !== 'ambassador')) return;
+  } else if (action.actionType === 'assassinate') {
+    if (action.targetIdx !== playerIdx || role.key !== 'contessa') return;
+  } else if (action.actionType === 'foreign_aid') {
+    if (role.key !== 'duke') return;
+  } else {
+    return;
+  }
+  p.currentReaction = { text: `🛡️ ${role.name}`, bg: '#7c3aed', border: '#a855f7' };
+  clearReactionTimer();
+  document.getElementById('reactionBanner').style.display = 'none';
+  declareBlock(playerIdx, role);
+}
+
+function hostHandlePass(playerIdx) {
+  const action = coupState.pendingAction;
+  const rs = coupState.reactionState;
+  if (!action || !rs) return;
+  const p = coupState.players[playerIdx];
+  if (!p) return;
+  p.currentReaction = { text: '✓ ALLOW', bg: '#065f46', border: '#10b981' };
+  renderTableLayout();
+
+  const stage = rs.stage;
+  const closedBy = stage === 'action_challenge_or_block' ? action.actorIdx : action.blockedBy;
+  const pendingHumans = coupState.players.filter(h => !h.isBot && !isPlayerDead(h) && h.id !== closedBy && !h.currentReaction);
+  const livingBots = coupState.players.filter(b => b.isBot && !isPlayerDead(b) && b.id !== closedBy);
+  const allBotsAllowed = livingBots.every(b => b.currentReaction && b.currentReaction.text === '✓ ALLOW');
+
+  if (pendingHumans.length === 0 && allBotsAllowed) {
+    clearReactionTimer();
+    document.getElementById('reactionBanner').style.display = 'none';
+    if (stage === 'action_challenge_or_block') {
+      showToast("All Players Allowed", "No challenges declared. Action executing immediately!", "✓");
+      applyActionEffect(action);
+    } else {
+      showToast("Block Allowed", "Block held uncontested! Action prevented.", "🛡️");
+      finishActionTurn();
+    }
+  } else {
+    syncCoupState();
+  }
 }
 
 function setupLobbyEvents() {
@@ -1344,7 +1509,10 @@ function setupLobbyEvents() {
     const roomCode = document.getElementById('roomNameInput').value.trim();
 
     coupState.mode = 'p2p';
+    coupState.myPlayerIdx = 0;
     initMultiP2P(totalCount);
+    const hostNick = document.getElementById('nicknameInput').value.trim() || 'Agent-1';
+    peerEngine.myName = hostNick;
     const code = peerEngine.initHost(roomCode);
 
     document.getElementById('hostWaitingArea').style.display = 'block';
@@ -1355,8 +1523,17 @@ function setupLobbyEvents() {
   document.getElementById('startMultiplayerMatchBtn').onclick = () => {
     document.getElementById('lobbyModal').style.display = 'none';
     const totalCount = parseInt(document.getElementById('totalSeatsSelect').value, 10);
-    startMatch(totalCount, peerEngine ? (peerEngine.clientConns.length + 1) : 1);
-    if (peerEngine) peerEngine.send({ type: 'MATCH_STARTED', state: coupState });
+    const hostNick = document.getElementById('nicknameInput').value.trim() || 'Agent-1';
+    if (peerEngine) peerEngine.myName = hostNick;
+    // Real connected guests take their slots; empty seats become bots.
+    const slots = [0];
+    if (peerEngine) {
+      peerEngine.clientConns.forEach(c => { if (c.playerIndex < totalCount) slots.push(c.playerIndex); });
+    }
+    coupState.mode = 'p2p';
+    coupState.myPlayerIdx = 0;
+    startMatch(totalCount, slots.length, slots);
+    syncCoupState();
   };
 
   document.getElementById('connectRoomBtn').onclick = () => {
@@ -1393,7 +1570,16 @@ function initMultiP2P(maxPlayers = 6) {
       if (countEl) countEl.textContent = `Connected: ${peerEngine.clientConns.length + 1} / ${maxPlayers} Players`;
       showToast("Agent Infiltrated", `${client.name} joined the syndicate table!`, "👋");
     },
-    onData: (data) => {
+    onData: (data, client) => {
+      if (!data || !data.type) return;
+      if (data.type === 'STATE_SYNC') {
+        if (!peerEngine.isHost) applyCoupState(data.state);
+        return;
+      }
+      if (data.type === 'INTENT') {
+        if (peerEngine.isHost && client) handleCoupIntent(client.playerIndex, data.intent);
+        return;
+      }
       if (data.type === '_SYS_ASSIGN_SLOT') {
         coupState.myPlayerIdx = data.playerIndex;
         showToast("Role Assigned", `You joined as Agent #${data.playerIndex + 1}!`, "🎭");
@@ -1406,19 +1592,97 @@ function initMultiP2P(maxPlayers = 6) {
         if (statusEl) {
           statusEl.textContent = `Connected: ${data.totalConnected} / ${data.maxPlayers} Agents. Waiting for host...`;
         }
-      } else if (data.type === 'MATCH_STARTED') {
-        const mySavedIdx = coupState.myPlayerIdx;
-        coupState = data.state;
-        coupState.myPlayerIdx = mySavedIdx;
-        coupState.mode = 'p2p';
-        if (lobbyModal) lobbyModal.style.display = 'none';
-        showToast("Syndicate Deployed", "Host launched the Coup match!", "🚀");
-        renderTableLayout();
-        renderMyHand();
-        updateCommandControls();
       }
     }
   });
+}
+
+// Guest: mirror the host's game state and refresh every panel.
+function applyCoupState(state) {
+  if (!state) return;
+  const myIdx = peerEngine ? peerEngine.myPlayerIndex : (state.myPlayerIdx || 0);
+  const firstSync = coupState.mode !== 'p2p';
+  coupState = state;
+  coupState.myPlayerIdx = myIdx;
+  coupState.mode = 'p2p';
+
+  const lobbyModal = document.getElementById('lobbyModal');
+  if (lobbyModal) lobbyModal.style.display = 'none';
+  if (firstSync) showToast("Syndicate Deployed", "Host launched the Coup match!", "🚀");
+
+  renderTableLayout();
+  renderMyHand();
+  updateCommandControls();
+
+  if (coupState.winner !== null && coupState.winner !== undefined) {
+    const vm = document.getElementById('victoryModal');
+    if (vm && vm.style.display !== 'flex') showCoupVictory(coupState.winner);
+  }
+
+  // Reaction banner (only if this guest may still react)
+  const banner = document.getElementById('reactionBanner');
+  if (coupState.pendingAction && coupState.reactionState && coupState.winner === null) {
+    const me = coupState.players[myIdx];
+    if (me && !isPlayerDead(me) && !me.currentReaction) {
+      startReactionPhase(coupState.reactionState.stage);
+    } else if (banner) {
+      clearReactionTimer();
+      banner.style.display = 'none';
+    }
+  } else if (banner) {
+    clearReactionTimer();
+    banner.style.display = 'none';
+  }
+
+  // Card loss prompt
+  const lossModal = document.getElementById('cardLossModal');
+  if (coupState.awaitingCardLoss && coupState.awaitingCardLoss.playerIdx === myIdx) {
+    openCardLossModal(null);
+  } else if (lossModal) {
+    lossModal.style.display = 'none';
+  }
+
+  // Ambassador exchange prompt
+  const exModal = document.getElementById('exchangeModal');
+  if (coupState.awaitingExchange && coupState.awaitingExchange.playerIdx === myIdx) {
+    if (exModal && exModal.style.display !== 'flex') openAmbassadorModal();
+  } else if (exModal) {
+    exModal.style.display = 'none';
+  }
+}
+
+// Host: handle a request from a guest (identified by its player slot).
+function handleCoupIntent(playerIdx, intent) {
+  if (!intent) return;
+  const p = coupState.players[playerIdx];
+  if (!p) return;
+
+  if (intent.kind === 'action') {
+    if (coupState.winner !== null || coupState.pendingAction || coupState.awaitingCardLoss || coupState.awaitingExchange) return;
+    if (coupState.currentTurn !== playerIdx || isPlayerDead(p)) return;
+    const at = intent.actionType;
+    if (!['income', 'foreign_aid', 'tax', 'exchange', 'steal', 'assassinate', 'coup'].includes(at)) return;
+    let targetIdx = intent.targetIdx;
+    if (at === 'steal' || at === 'assassinate' || at === 'coup') {
+      const t = coupState.players[targetIdx];
+      if (!t || t.id === playerIdx || isPlayerDead(t)) return;
+    } else {
+      targetIdx = null;
+    }
+    executeActionPrompt(playerIdx, at, targetIdx);
+  } else if (intent.kind === 'challenge') {
+    hostHandleChallenge(playerIdx);
+  } else if (intent.kind === 'block') {
+    hostHandleBlock(playerIdx, intent.roleKey);
+  } else if (intent.kind === 'pass') {
+    hostHandlePass(playerIdx);
+  } else if (intent.kind === 'loseCard') {
+    hostApplyCardLossChoice(playerIdx, intent.cardIdx);
+  } else if (intent.kind === 'exchangeKeep') {
+    if (coupState.awaitingExchange && coupState.awaitingExchange.playerIdx === playerIdx) {
+      applyExchangeKeep(playerIdx, intent.ids || []);
+    }
+  }
 }
 
 // ==========================================

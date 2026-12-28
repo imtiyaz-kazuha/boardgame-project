@@ -4,10 +4,12 @@
  * 100% serverless, zero-cost.
  *
  * Fixes:
- * - Explicit STUN servers so rooms connect across different networks more often.
+ * - Working STUN + TURN relays, so rooms connect across different networks and mobile data.
  * - Host retries with a fresh room code when the ID is taken (and keeps listeners).
  * - Player slots are stable (never re-numbered mid-game on disconnect).
  * - onPlayerJoined fires once per client, when its name is known.
+ * - Join watchdog: retries once, then shows a clear message instead of hanging forever.
+ * - Works even if the incoming connection is already open when it arrives.
  */
 class MultiPeerEngine {
   constructor(options = {}) {
@@ -31,6 +33,8 @@ class MultiPeerEngine {
     this.myPlayerIndex = 0;
     this.myName = 'Player';
     this._retriedId = false;
+    this._joinAttempt = 0;
+    this._joinTimer = null;
 
     // Window unload listener to cleanly release PeerJS session
     this._unloadHandler = () => {
@@ -40,13 +44,41 @@ class MultiPeerEngine {
   }
 
   _peerConfig() {
+    // The free PeerJS TURN relays (turn.peerjs.com) are gone. These are live
+    // public relays: if a direct link is blocked (mobile data, strict Wi-Fi),
+    // traffic falls back to a relay instead of hanging forever.
     return {
       config: {
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:global.stun.twilio.com:3478' }
-        ]
+          { urls: 'stun:stun.cloudflare.com:3478' },
+          {
+            urls: [
+              'turn:global.relay.metered.ca:80',
+              'turn:global.relay.metered.ca:80?transport=tcp',
+              'turn:global.relay.metered.ca:443',
+              'turn:global.relay.metered.ca:443?transport=tcp'
+            ],
+            username: 'ca48fe25100d69ff2c575841',
+            credential: 'sJLMCiNfVzAgggie'
+          },
+          {
+            urls: [
+              'turn:188.40.107.24:3478?transport=udp',
+              'turn:188.40.107.24:3478?transport=tcp'
+            ],
+            username: 'M9DRVaByiujoXeuYAAAG',
+            credential: 'TpHR9HQNZ8taxjb3'
+          },
+          {
+            urls: 'turn:146.190.244.213:3478?transport=udp',
+            username: 'quickblox',
+            credential: 'baccb97ba2d92d71e26eb9886da5f1e0'
+          }
+        ],
+        iceCandidatePoolSize: 2,
+        sdpSemantics: 'unified-plan'
       }
     };
   }
@@ -98,6 +130,7 @@ class MultiPeerEngine {
     this.peer = peer;
 
     peer.on('open', (id) => {
+      if (this.peer !== peer) return;
       this.peerId = id;
       this.onStatus(`Room ready: ${this.rawRoomCode.toUpperCase()} (${this.clientConns.length + 1}/${this.maxPlayers})`);
     });
@@ -130,6 +163,8 @@ class MultiPeerEngine {
         if (roomNameInput) roomNameInput.value = fallbackCode;
 
         this._createHostPeer();
+      } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
+        this.onStatus('Cannot reach the matchmaking server. Check your internet and try again.');
       } else {
         this.onStatus(`Error: ${err.type || err.message}`);
       }
@@ -152,7 +187,9 @@ class MultiPeerEngine {
     };
     this.clientConns.push(clientObj);
 
-    connection.on('open', () => {
+    const sendSlot = () => {
+      if (clientObj._slotSent) return;
+      clientObj._slotSent = true;
       try {
         connection.send({
           type: '_SYS_ASSIGN_SLOT',
@@ -165,7 +202,11 @@ class MultiPeerEngine {
         console.error('Failed to send _SYS_ASSIGN_SLOT:', e);
       }
       this._broadcastLobbyRoster();
-    });
+    };
+
+    // The connection can already be open when this handler runs.
+    if (connection.open) sendSlot();
+    connection.on('open', sendSlot);
 
     connection.on('data', (data) => {
       if (data && data.type === 'JOIN_REQ') {
@@ -214,16 +255,41 @@ class MultiPeerEngine {
     this.myName = myName;
     this.myPlayerIndex = 0;
     const cleanCode = String(roomCode || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
-    this.rawRoomCode = cleanCode;
-    this.roomId = cleanCode.startsWith(this.gamePrefix + '-') ? cleanCode : `${this.gamePrefix}-${cleanCode}`;
+    // Allow pasting a full invite link or a prefixed code.
+    this.rawRoomCode = cleanCode.startsWith(this.gamePrefix + '-')
+      ? cleanCode.slice(this.gamePrefix.length + 1)
+      : cleanCode;
+    this.roomId = `${this.gamePrefix}-${this.rawRoomCode}`;
+    this._joinAttempt = 0;
 
-    this.onStatus(`Connecting to ${cleanCode.toUpperCase()}...`);
+    this._connectToHost();
+  }
+
+  _closeJoinTimer() {
+    if (this._joinTimer) {
+      clearTimeout(this._joinTimer);
+      this._joinTimer = null;
+    }
+  }
+
+  _connectToHost() {
+    this._closeJoinTimer();
+    this._joinAttempt++;
+    const cleanCode = this.rawRoomCode;
 
     if (this.peer) {
       try { this.peer.destroy(); } catch (e) {}
+      this.peer = null;
     }
+    this.hostConn = null;
+
+    this.onStatus(this._joinAttempt === 1
+      ? `Connecting to ${cleanCode.toUpperCase()}...`
+      : `Retrying connection to ${cleanCode.toUpperCase()}...`);
+
     const peer = this._makePeer(null);
     this.peer = peer;
+    let settled = false;
 
     peer.on('open', (id) => {
       if (this.peer !== peer) return;
@@ -232,12 +298,16 @@ class MultiPeerEngine {
       this.hostConn = connection;
 
       connection.on('open', () => {
+        if (this.peer !== peer) return;
+        settled = true;
+        this._closeJoinTimer();
         this.onStatus('Connected to room host! Waiting for match start...');
-        try { connection.send({ type: 'JOIN_REQ', name: myName }); } catch (e) {}
+        try { connection.send({ type: 'JOIN_REQ', name: this.myName }); } catch (e) {}
         this.onConnected({ isHost: false });
       });
 
       connection.on('data', (data) => {
+        if (this.peer !== peer) return;
         if (data && data.type === '_SYS_ASSIGN_SLOT') {
           this.myPlayerIndex = data.playerIndex;
           this.onStatus(`Joined as Player ${data.playerIndex + 1}! Waiting for host to start...`);
@@ -246,13 +316,25 @@ class MultiPeerEngine {
       });
 
       connection.on('close', () => {
+        if (this.peer !== peer) return;
+        this._closeJoinTimer();
+        this.hostConn = null;
         this.onStatus('Disconnected from host.');
         this.onPlayerLeft();
       });
 
       connection.on('error', (err) => {
         console.error('HostConn error:', err);
+        if (this.peer !== peer || settled) return;
+        this._failJoinAttempt(peer);
       });
+
+      // PeerJS gives no error when the direct link cannot be built,
+      // so we enforce our own time limit.
+      this._joinTimer = setTimeout(() => {
+        if (this.peer !== peer || settled) return;
+        this._failJoinAttempt(peer);
+      }, 14000);
     });
 
     peer.on('disconnected', () => {
@@ -262,12 +344,33 @@ class MultiPeerEngine {
 
     peer.on('error', (err) => {
       console.error('Client peer error:', err);
+      if (this.peer !== peer) return;
       if (err.type === 'peer-unavailable') {
-        this.onStatus(`Room not found! Host may be offline or room code "${cleanCode.toUpperCase()}" is incorrect.`);
-      } else {
-        this.onStatus(`Connection failed: ${err.type || err.message}`);
+        settled = true;
+        this._closeJoinTimer();
+        this.onStatus(`Room not found. Check the code "${cleanCode.toUpperCase()}" and that the host is still on the page.`);
+        return;
+      }
+      if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) {
+        this._failJoinAttempt(peer, 'Cannot reach the matchmaking server. Check your internet connection.');
       }
     });
+  }
+
+  _failJoinAttempt(peer, serverMsg) {
+    if (this.peer !== peer) return;
+    this._closeJoinTimer();
+    try { peer.destroy(); } catch (e) {}
+    this.peer = null;
+    this.hostConn = null;
+    if (this._joinAttempt < 2) {
+      this.onStatus(serverMsg || 'No answer yet. Trying again...');
+      setTimeout(() => {
+        if (!this.isHost) this._connectToHost();
+      }, 800);
+    } else {
+      this.onStatus(serverMsg || 'Could not connect to the host. Check the room code, stay on this page, and make sure both players have internet.');
+    }
   }
 
   send(data) {
@@ -275,6 +378,15 @@ class MultiPeerEngine {
       this.broadcast(data);
     } else if (this.hostConn && this.hostConn.open) {
       try { this.hostConn.send(data); } catch (e) {}
+    }
+  }
+
+  // Host only: send private data to one player (e.g. secret card look).
+  sendTo(playerIndex, data) {
+    if (!this.isHost) return;
+    const c = this.clientConns.find(c => c.playerIndex === playerIndex);
+    if (c && c.conn && c.conn.open) {
+      try { c.conn.send(data); } catch (e) {}
     }
   }
 
@@ -288,11 +400,13 @@ class MultiPeerEngine {
   }
 
   destroy() {
+    this._closeJoinTimer();
     if (this._unloadHandler) {
       window.removeEventListener('beforeunload', this._unloadHandler);
     }
     if (this.hostConn) {
       try { this.hostConn.close(); } catch (e) {}
+      this.hostConn = null;
     }
     this.clientConns.forEach(c => {
       try { c.conn.close(); } catch (e) {}
@@ -300,6 +414,7 @@ class MultiPeerEngine {
     this.clientConns = [];
     if (this.peer) {
       try { this.peer.destroy(); } catch (e) {}
+      this.peer = null;
     }
   }
 }

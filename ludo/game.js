@@ -91,6 +91,32 @@ let gameState = {
 
 let canvas, ctx;
 let peerEngine = null;
+let applyingRemote = false; // true while copying a state that came from another peer
+let botTurnPending = false; // prevents a bot turn from starting twice
+
+// Send the full board state so all peers stay in step (turn changes, bonus rolls).
+function syncStateToPeers() {
+  if (applyingRemote || gameState.mode !== 'p2p' || !peerEngine) return;
+  peerEngine.send({ type: 'STATE_SYNC', state: gameState });
+}
+
+// Apply a state snapshot received from another peer.
+function applyRemoteState(st) {
+  if (!st) return;
+  const mySavedIdx = gameState.myPlayerIdx;
+  applyingRemote = true;
+  animatingTokens = [];
+  isAnimating = false;
+  gameState = st;
+  gameState.myPlayerIdx = mySavedIdx;
+  renderBoard();
+  updateUI();
+  applyingRemote = false;
+}
+
+function amIHostOrSolo() {
+  return gameState.mode !== 'p2p' || !peerEngine || peerEngine.isHost;
+}
 
 // Initialize Ludo Canvas
 function initLudo() {
@@ -752,7 +778,7 @@ function onTokenMoveComplete(playerIdx, tokenIdx, oldPos, newPos, roll) {
   updateUI();
 
   // Sync Move P2P
-  if (gameState.mode === 'p2p' && peerEngine) {
+  if (!applyingRemote && gameState.mode === 'p2p' && peerEngine) {
     peerEngine.send({ type: 'TOKEN_MOVED', playerIdx, tokenIdx, roll, state: gameState });
   }
 
@@ -766,6 +792,9 @@ function onTokenMoveComplete(playerIdx, tokenIdx, oldPos, newPos, roll) {
 
     if (p.isBot) {
       setTimeout(playBotTurn, 700);
+    } else {
+      // Tell the other peers about the extra turn.
+      syncStateToPeers();
     }
   } else {
     nextTurn();
@@ -774,6 +803,7 @@ function onTokenMoveComplete(playerIdx, tokenIdx, oldPos, newPos, roll) {
 
 // Next Turn
 function nextTurn() {
+  botTurnPending = false;
   gameState.hasRolled = false;
   gameState.diceRoll = null;
   gameState.currentTurn = (gameState.currentTurn + 1) % 4;
@@ -785,14 +815,19 @@ function nextTurn() {
   const pMeta = PLAYERS[gameState.currentTurn];
   document.getElementById('turnPrompt').textContent = `${pMeta.name}'s turn (${nextP.name}).`;
 
-  if (nextP.isBot && !gameState.winner) {
+  // Every turn change must reach the other peers, otherwise they wait forever.
+  syncStateToPeers();
+
+  if (nextP.isBot && !gameState.winner && amIHostOrSolo()) {
     setTimeout(playBotTurn, 750);
   }
 }
 
 // Autonomous Bot AI
 function playBotTurn() {
-  if (gameState.winner || isAnimating) return;
+  if (!amIHostOrSolo()) return;
+  if (gameState.winner || isAnimating || botTurnPending) return;
+  botTurnPending = true;
   const botIdx = gameState.currentTurn;
   const bot = gameState.players[botIdx];
 
@@ -812,6 +847,7 @@ function playBotTurn() {
     cube.classList.add('dice-landed-pop');
 
     const roll = Math.floor(Math.random() * 6) + 1;
+    botTurnPending = false;
     gameState.diceRoll = roll;
     gameState.hasRolled = true;
 
@@ -899,7 +935,7 @@ function endGame(winnerIdx) {
   spawnVictoryVFX(pMeta.color);
 
   // Sync End Game to P2P peers if host
-  if (gameState.mode === 'p2p' && peerEngine) {
+  if (!applyingRemote && gameState.mode === 'p2p' && peerEngine && peerEngine.isHost) {
     peerEngine.send({ type: 'MATCH_WON', winnerIdx, state: gameState });
   }
 
@@ -1260,27 +1296,37 @@ function initMultiP2P() {
           joinStatus.textContent = countText;
         }
       } else if (data.type === 'MATCH_STARTED') {
-        const mySavedIdx = gameState.myPlayerIdx;
-        gameState = data.state;
-        gameState.myPlayerIdx = mySavedIdx; // Preserve client's assigned slot
+        applyRemoteState(data.state);
         gameState.mode = 'p2p';
         if (lobbyModal) lobbyModal.style.display = 'none';
         showToast("Match Started!", "The host has started the Ludo Royale match!", "🚀");
-        renderBoard();
-        updateUI();
+        // In case it is this client's turn, let it drive a bot-free turn.
+        if (gameState.players[gameState.currentTurn] && gameState.players[gameState.currentTurn].isBot && peerEngine && peerEngine.isHost) {
+          setTimeout(playBotTurn, 750);
+        }
       } else if (data.type === 'TOKEN_MOVED') {
-        const mySavedIdx = gameState.myPlayerIdx;
-        gameState = data.state;
-        gameState.myPlayerIdx = mySavedIdx;
-        renderBoard();
-        updateUI();
+        applyRemoteState(data.state);
+        // The host drives any bot turns after a player move.
+        if (peerEngine && peerEngine.isHost) {
+          const nextP = gameState.players[gameState.currentTurn];
+          if (nextP && nextP.isBot && !gameState.winner && !gameState.hasRolled) {
+            setTimeout(playBotTurn, 750);
+          }
+        }
       } else if (data.type === 'MATCH_WON') {
-        const mySavedIdx = gameState.myPlayerIdx;
-        gameState = data.state;
-        gameState.myPlayerIdx = mySavedIdx;
-        renderBoard();
-        updateUI();
+        applyRemoteState(data.state);
+        applyingRemote = true;
         endGame(data.winnerIdx);
+        applyingRemote = false;
+      } else if (data.type === 'STATE_SYNC') {
+        applyRemoteState(data.state);
+        // The host drives any bot turn that comes next.
+        if (peerEngine && peerEngine.isHost) {
+          const nextP = gameState.players[gameState.currentTurn];
+          if (nextP && nextP.isBot && !gameState.winner && !gameState.hasRolled && !isAnimating) {
+            setTimeout(playBotTurn, 750);
+          }
+        }
       } else if (data.type === 'DICE_ROLLED') {
         gameState.diceRoll = data.roll;
         gameState.currentTurn = data.turn;
