@@ -77,6 +77,7 @@ function shuffleDeck(deck) {
 // Game State Object
 let coupState = {
   mode: 'bots', // 'bots' or 'p2p'
+  hasMatch: false, // true after a match or P2P sync starts
   myPlayerIdx: 0,
   currentTurn: 0,
   treasury: 50,
@@ -173,8 +174,19 @@ function initCoup() {
   setupUIEventListeners();
   startVfxLoop();
 
-  // Start with default 6 players (1 human + 5 bots)
-  startMatch(6, 1);
+  // Do not start a match behind the lobby. Wait for the player to choose a mode.
+  showIdleTable();
+}
+
+// Idle table shown while the lobby is open before any match starts
+function showIdleTable() {
+  setCenterPrompt('Choose a mode in the lobby to start a match.');
+  ['actIncome', 'actForeignAid', 'actTax', 'actSteal', 'actAssassinate', 'actExchange', 'actCoup'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = true;
+  });
+  const container = document.getElementById('seatsContainer');
+  if (container) container.innerHTML = '';
 }
 
 function resizeVfxCanvas() {
@@ -187,6 +199,7 @@ function resizeVfxCanvas() {
 
 // Start New Match
 function startMatch(totalPlayers = 6, humanCount = 1, humanSlots = null) {
+  coupState.hasMatch = true;
   const deck = createCoupDeck();
   const nick = document.getElementById('nicknameInput').value.trim() || 'Agent-1';
 
@@ -1366,8 +1379,19 @@ function setupUIEventListeners() {
   // Modals & Navigation
   document.getElementById('openRulesBtn').onclick = () => document.getElementById('rulesModal').style.display = 'flex';
   document.getElementById('closeRulesBtn').onclick = () => document.getElementById('rulesModal').style.display = 'none';
-  document.getElementById('openLobbyBtn').onclick = () => document.getElementById('lobbyModal').style.display = 'flex';
-  document.getElementById('closeLobbyBtn').onclick = () => document.getElementById('lobbyModal').style.display = 'none';
+  document.getElementById('openLobbyBtn').onclick = () => {
+    document.getElementById('lobbyModal').style.display = 'flex';
+    document.getElementById('hostRoomBtn').style.display = '';
+    const waitArea = document.getElementById('hostWaitingArea');
+    if (waitArea) waitArea.style.display = 'none';
+  };
+  document.getElementById('closeLobbyBtn').onclick = () => {
+    document.getElementById('lobbyModal').style.display = 'none';
+    if (!coupState.hasMatch) {
+      startMatch(6, 1);
+      showToast("Syndicate Deployed", "Table set with You + 5 Tactical Bots!", "🤖");
+    }
+  };
   document.getElementById('rematchBtn').onclick = () => {
     document.getElementById('victoryModal').style.display = 'none';
     startMatch(coupState.players.length, 1);
@@ -1515,9 +1539,15 @@ function setupLobbyEvents() {
     peerEngine.myName = hostNick;
     const code = peerEngine.initHost(roomCode);
 
+    document.getElementById('hostRoomBtn').style.display = 'none';
     document.getElementById('hostWaitingArea').style.display = 'block';
     const shareInput = document.getElementById('shareLinkInput');
     shareInput.value = `${window.location.origin}${window.location.pathname}?room=${code}`;
+    // Bring the Start button into view on small screens
+    setTimeout(() => {
+      const waitArea = document.getElementById('hostWaitingArea');
+      if (waitArea && waitArea.scrollIntoView) waitArea.scrollIntoView({ block: 'nearest' });
+    }, 50);
   };
 
   document.getElementById('startMultiplayerMatchBtn').onclick = () => {
@@ -1603,6 +1633,7 @@ function applyCoupState(state) {
   const myIdx = peerEngine ? peerEngine.myPlayerIndex : (state.myPlayerIdx || 0);
   const firstSync = coupState.mode !== 'p2p';
   coupState = state;
+  coupState.hasMatch = true;
   coupState.myPlayerIdx = myIdx;
   coupState.mode = 'p2p';
 
@@ -1817,6 +1848,10 @@ function spawnVictoryConfetti() {
 function showToast(title, desc, icon = 'ℹ️') {
   const container = document.getElementById('toastContainer');
   if (!container) return;
+
+  // Do not pop notifications over the lobby modal
+  const lobby = document.getElementById('lobbyModal');
+  if (lobby && lobby.style.display !== 'none') return;
 
   // Keep max 2 toasts on mobile so screen doesn't clutter
   if (container.children.length >= 2) {
