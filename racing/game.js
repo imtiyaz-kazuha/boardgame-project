@@ -202,10 +202,8 @@ function detectHardwareProfile() {
 
   const badge = document.getElementById('detectedGpuBadge');
   if (badge) {
-    badge.textContent = isWeakDevice ? '⚡ WEAK MOBILE DETECTED' : '✓ STABLE HARDWARE';
-    badge.className = isWeakDevice 
-      ? 'text-[10px] font-mono text-amber-300 bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 rounded-full'
-      : 'text-[10px] font-mono text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full';
+    badge.textContent = isWeakDevice ? 'Weak mobile detected' : 'Stable hardware';
+    badge.className = 'badge-status ' + (isWeakDevice ? 'warn' : 'ok');
   }
 }
 
@@ -237,7 +235,7 @@ function applyGraphicsTier(tier) {
   }
 
   const quickBtn = document.getElementById('graphicsQuickBtn');
-  if (quickBtn) quickBtn.textContent = `⚡ GFX: ${effective.toUpperCase()}`;
+  if (quickBtn) quickBtn.textContent = `GFX · ${effective.toUpperCase()}`;
 
   const valQuick = document.getElementById('valGfxQuick');
   if (valQuick) valQuick.textContent = `${tier.toUpperCase()} (${effective.toUpperCase()})`;
@@ -2199,7 +2197,7 @@ function initAudioIfAllowed() {
 
       audioEnabled = true;
       const btn = document.getElementById('audioBtn');
-      if (btn) btn.textContent = '🔊 Sound: ON';
+      if (btn) btn.textContent = 'Sound · ON';
     } catch (e) {
       console.warn('AudioContext not allowed yet:', e);
     }
@@ -2213,7 +2211,7 @@ function toggleAudio() {
     audioEnabled = !audioEnabled;
     if (engineGain) engineGain.gain.value = audioEnabled ? 0.08 : 0.0;
     if (tireGain && !audioEnabled) tireGain.gain.value = 0.0;
-    document.getElementById('audioBtn').textContent = `🔊 Sound: ${audioEnabled ? 'ON' : 'OFF'}`;
+    document.getElementById('audioBtn').textContent = `Sound · ${audioEnabled ? 'ON' : 'OFF'}`;
   }
 }
 document.getElementById('audioBtn').addEventListener('click', toggleAudio);
@@ -2363,16 +2361,17 @@ function endQualifyingSession() {
       const gapStr = idx === 0 ? 'POLE POSITION' : `+${((entry.bestLapMs - poleTime) / 1000).toFixed(3)}s`;
 
       const row = document.createElement('div');
-      row.className = `flex items-center justify-between p-2 rounded-lg ${isP ? 'bg-amber-500/20 border border-amber-500/50 text-amber-300 font-bold' : 'bg-slate-900 border border-slate-800 text-slate-300'}`;
+      row.className = `quali-row${isP ? ' player' : ''}`;
+      row.style.setProperty('--team', entry.color);
       row.innerHTML = `
-        <div class="flex items-center gap-2">
-          <span class="w-6 font-black text-center ${idx === 0 ? 'text-amber-400' : 'text-slate-400'}">P${pos}</span>
-          <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:${entry.color}"></span>
-          <span>${entry.name}</span>
+        <div class="q-left">
+          <span class="q-pos">${pos}</span>
+          <span class="q-dot" style="background:${entry.color}"></span>
+          <span class="q-name">${entry.name}</span>
         </div>
-        <div class="text-right">
-          <div class="font-bold text-white">${timeStr}</div>
-          <div class="text-[10px] text-slate-400">${gapStr}</div>
+        <div class="q-right">
+          <div class="q-time">${timeStr}</div>
+          <div class="q-gap">${gapStr}</div>
         </div>
       `;
       listEl.appendChild(row);
@@ -2395,7 +2394,7 @@ function startChampionshipRaceFromQuali() {
   const towerBadge = document.getElementById('towerSessionBadge');
   if (towerBadge) {
     towerBadge.textContent = 'RACE';
-    towerBadge.className = 'text-[8px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-400/20';
+    towerBadge.className = 'tower-badge race';
   }
 
   const sessionLabel = document.getElementById('sessionModeLabel');
@@ -2457,15 +2456,15 @@ function triggerChequeredFlag() {
 
   if (finalPos === 1) {
     title.textContent = '🏆 WINNER — P1!';
-    title.className = 'text-3xl sm:text-4xl font-black text-amber-400 tracking-tight mb-1';
+    title.className = 'modal-title win';
     sub.textContent = 'CHEQUERED FLAG VICTORY!';
   } else if (finalPos <= 3) {
     title.textContent = `PODIUM FINISH — P${finalPos}!`;
-    title.className = 'text-3xl sm:text-4xl font-black text-emerald-400 tracking-tight mb-1';
+    title.className = 'modal-title podium';
     sub.textContent = 'GREAT RACE DRIVE!';
   } else {
     title.textContent = `RACE FINISHED — P${finalPos}`;
-    title.className = 'text-3xl sm:text-4xl font-black text-slate-300 tracking-tight mb-1';
+    title.className = 'modal-title plain';
     sub.textContent = 'CHECKERED FLAG!';
   }
 
@@ -2835,38 +2834,38 @@ function updateVisualsAndHUD(dt) {
   if (car.drsGapSec !== null && car.drsGapSec !== Infinity) {
     const gapDisplay = car.drsGapSec.toFixed(3);
     if (car.drsGapSec <= 1.000) {
-      drsGapText.textContent = '+' + gapDisplay + 's (<=1.0s OK)';
-      drsGapText.className = 'font-bold text-emerald-400';
+      drsGapText.textContent = '+' + gapDisplay + 's · within 1.0s';
+      drsGapText.className = 'ok';
     } else {
-      drsGapText.textContent = '+' + gapDisplay + 's (>1.0s NO DRS)';
-      drsGapText.className = 'font-bold text-rose-400';
+      drsGapText.textContent = '+' + gapDisplay + 's · over 1.0s';
+      drsGapText.className = 'no';
     }
   } else {
-    drsGapText.textContent = 'NO CAR IN 1.0s WINDOW';
-    drsGapText.className = 'font-bold text-slate-500';
+    drsGapText.textContent = 'NO CAR AHEAD';
+    drsGapText.className = 'idle';
   }
 
   if (car.drsActive) {
-    drsBadge.textContent = '⚡ DRS OPEN (-55% DRAG)';
-    drsBadge.className = 'text-[10px] font-mono font-black px-2 py-0.5 rounded bg-emerald-500 text-slate-950 animate-pulse';
-    aeroText.textContent = '⚡ DRS + MOMENTUM SURGE';
-    aeroText.className = 'text-[9px] font-bold text-emerald-400 mt-0.5 animate-pulse';
+    drsBadge.textContent = 'DRS OPEN · -55% DRAG';
+    drsBadge.className = 'open';
+    aeroText.textContent = 'DRS + MOMENTUM SURGE';
+    aeroText.className = 'aero-tag drs';
   } else if (car.drsAvailable) {
-    drsBadge.textContent = '🟢 DRS ENABLED (<1.0s GAP)';
-    drsBadge.className = 'text-[10px] font-mono font-black px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 animate-pulse';
+    drsBadge.textContent = 'DRS READY';
+    drsBadge.className = 'ready';
     aeroText.textContent = 'DRS ZONE ELIGIBLE';
-    aeroText.className = 'text-[9px] text-emerald-300 mt-0.5';
+    aeroText.className = 'aero-tag on';
   } else {
     const inZoneAny = CIRCUITS[currentCircuitKey].drsZones.some(z => (z.start > z.end) ? (car.progressT >= z.start || car.progressT <= z.end) : (car.progressT >= z.start && car.progressT <= z.end));
     if (inZoneAny) {
-      drsBadge.textContent = 'DRS DENIED (>1.0s GAP)';
-      drsBadge.className = 'text-[10px] font-mono font-black px-2 py-0.5 rounded bg-rose-950/80 text-rose-400 border border-rose-800/60';
+      drsBadge.textContent = 'DRS DENIED';
+      drsBadge.className = 'deny';
     } else {
       drsBadge.textContent = 'DRS LOCKED';
-      drsBadge.className = 'text-[10px] font-mono font-black px-2 py-0.5 rounded bg-slate-800 text-slate-500';
+      drsBadge.className = 'lock';
     }
-    aeroText.textContent = car.ersActive ? '⚡ ERS HYBRID ACTIVE' : 'AERO: FULL WING';
-    aeroText.className = car.ersActive ? 'text-[9px] font-bold text-cyan-300 animate-pulse mt-0.5' : 'text-[9px] text-slate-400 mt-0.5';
+    aeroText.textContent = car.ersActive ? 'ERS HYBRID ACTIVE' : 'AERO · FULL WING';
+    aeroText.className = car.ersActive ? 'aero-tag ers' : 'aero-tag';
   }
 
   const ersFill = document.getElementById('ersBatteryFill');
@@ -2876,19 +2875,19 @@ function updateVisualsAndHUD(dt) {
     ersFill.style.width = Math.floor(car.ersBattery) + '%';
     if (car.ersActive) {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% DEPLOYING';
-      ersStatus.className = 'text-cyan-300 font-black animate-pulse';
-      ersMode.textContent = '⚡ BOOST ENGAGED (+470 BHP)';
-      ersMode.className = 'text-cyan-300 font-bold';
+      ersStatus.className = 'deploy';
+      ersMode.textContent = 'BOOST ENGAGED (+470 BHP)';
+      ersMode.className = 'deploy';
     } else if (car.brake > 0.08) {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% RECHARGING';
-      ersStatus.className = 'text-emerald-400 font-bold';
-      ersMode.textContent = '🔋 HARVESTING BRAKE KINETIC';
-      ersMode.className = 'text-emerald-400 font-bold';
+      ersStatus.className = 'charge';
+      ersMode.textContent = 'HARVESTING BRAKE ENERGY';
+      ersMode.className = 'charge';
     } else {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% READY';
-      ersStatus.className = car.ersBattery > 20 ? 'text-cyan-400 font-bold' : 'text-amber-400 font-bold';
+      ersStatus.className = car.ersBattery > 20 ? 'ready' : 'low';
       ersMode.textContent = 'READY (PRESS B / E)';
-      ersMode.className = 'text-slate-400';
+      ersMode.className = 'idle';
     }
   }
 
@@ -2903,21 +2902,21 @@ function updateVisualsAndHUD(dt) {
   if (damageFill && damageStatus) {
     damageFill.style.width = `${car.damageHealth}%`;
     if (!car.engineAlive) {
-      damageStatus.textContent = '0% • ENGINE DEAD';
-      damageStatus.className = 'text-rose-500 font-black animate-pulse';
-      damageFill.className = 'h-full bg-rose-600';
+      damageStatus.textContent = '0% · ENGINE DEAD';
+      damageStatus.className = 'dead';
+      damageFill.className = 'fill-dead';
     } else if (car.damageHealth < 40) {
-      damageStatus.textContent = `${Math.round(car.damageHealth)}% • CRITICAL`;
-      damageStatus.className = 'text-rose-400 font-bold';
-      damageFill.className = 'h-full bg-rose-500';
+      damageStatus.textContent = `${Math.round(car.damageHealth)}% · CRITICAL`;
+      damageStatus.className = 'bad';
+      damageFill.className = 'fill-bad';
     } else if (car.damageHealth < 75) {
-      damageStatus.textContent = `${Math.round(car.damageHealth)}% • DAMAGED`;
-      damageStatus.className = 'text-amber-400 font-bold';
-      damageFill.className = 'h-full bg-amber-400';
+      damageStatus.textContent = `${Math.round(car.damageHealth)}% · DAMAGED`;
+      damageStatus.className = 'warn';
+      damageFill.className = 'fill-warn';
     } else {
       damageStatus.textContent = `${Math.round(car.damageHealth)}% HEALTH`;
-      damageStatus.className = 'text-emerald-400 font-bold';
-      damageFill.className = 'h-full bg-emerald-400';
+      damageStatus.className = 'ok';
+      damageFill.className = 'fill-ok';
     }
   }
 
@@ -3024,19 +3023,16 @@ function updateLeaderboardTimingTower() {
     }
 
     const rowClass = isPlayer ? 'timing-row player-row' : (idx === 0 ? 'timing-row leader-row' : 'timing-row');
-    const tireColor = r.tire === 'soft' ? '🔴' : (r.tire === 'medium' ? '🟡' : (r.tire === 'hard' ? '⚪' : '🟣'));
 
     html += `
-      <div class="${rowClass}">
-        <div class="flex items-center gap-1.5 overflow-hidden">
-          <span class="font-bold text-[10px] w-4 text-slate-400">P${idx + 1}</span>
-          <span class="w-1.5 h-1.5 rounded-full flex-shrink-0" style="background:${r.color}"></span>
-          <span class="truncate max-w-[70px] ${isPlayer ? 'text-amber-400 font-black' : 'text-slate-200 font-semibold'}">${r.name}</span>
-        </div>
-        <div class="flex items-center gap-1.5 font-mono text-[10px]">
-          <span class="text-[8px]">${tireColor}</span>
-          <span class="${idx === 0 ? 'text-purple-300 font-black' : (isPlayer ? 'text-amber-400 font-bold' : 'text-slate-300')}">${gapDisplay}</span>
-        </div>
+      <div class="${rowClass}" style="--team:${r.color}">
+        <span class="tr-pos">${idx + 1}</span>
+        <span class="tr-name">
+          <i class="tr-dot" style="background:${r.color}"></i>
+          <span class="txt">${r.name}</span>
+          <i class="tr-tyre ${r.tire}"></i>
+        </span>
+        <span class="tr-gap">${gapDisplay}</span>
       </div>
     `;
   });
@@ -3174,7 +3170,7 @@ function startConfiguredRaceSession() {
     qualiRemainingSec = 90; // 90 seconds shootout
     if (towerBadge) {
       towerBadge.textContent = 'QUALIFYING';
-      towerBadge.className = 'text-[8px] font-mono font-bold text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-400/20';
+      towerBadge.className = 'tower-badge quali';
     }
     if (sessionLabel) sessionLabel.textContent = 'TIME LEFT';
     document.getElementById('lapCountDisplay').textContent = `${Math.ceil(qualiRemainingSec)}s`;
@@ -3183,7 +3179,7 @@ function startConfiguredRaceSession() {
     sessionPhase = 'race';
     if (towerBadge) {
       towerBadge.textContent = 'RACE';
-      towerBadge.className = 'text-[8px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-400/20';
+      towerBadge.className = 'tower-badge race';
     }
     if (sessionLabel) sessionLabel.textContent = 'LAP';
     document.getElementById('lapCountDisplay').textContent = `1 / ${targetRaceLaps}`;
@@ -3215,12 +3211,12 @@ function toggleRacingLine(forceVal) {
   showRacingLine = typeof forceVal === 'boolean' ? forceVal : !showRacingLine;
   if (racingLineMesh) racingLineMesh.visible = showRacingLine;
   const btn = document.getElementById('racingLineBtn');
-  if (btn) btn.textContent = `📏 Line: ${showRacingLine ? 'ON' : 'OFF'} (L)`;
+  if (btn) btn.textContent = `Line · ${showRacingLine ? 'ON' : 'OFF'}`;
 }
 
 function cycleCamera() {
   cameraMode = (cameraMode + 1) % 2;
-  document.getElementById('cameraBtn').textContent = `🎥 ${cameraMode === 0 ? 'Chase (C)' : 'Cockpit (C)'}`;
+  document.getElementById('cameraBtn').textContent = `Cam · ${cameraMode === 0 ? 'Chase' : 'Cockpit'}`;
 }
 
 function resetCarToStart() {
