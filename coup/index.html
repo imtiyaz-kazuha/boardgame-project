@@ -429,6 +429,10 @@
       width: 100%;
       max-width: 480px;
       padding: 28px;
+      max-height: calc(100vh - 40px);
+      max-height: calc(100dvh - 40px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
     }
     .tab-group {
       display: flex;
@@ -924,6 +928,6 @@
     </div>
   </div>
 
-  <script src="game.js?v=1.10"></script>
+  <script src="game.js?v=1.11"></script>
 </body>
 </html>
