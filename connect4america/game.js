@@ -12,36 +12,37 @@ function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
 }
 
 // 20 Strategic US States and Capital / Major Hub Cities
+// label: [anchor, dx, dy] places the city name box on the board.
 const US_CITIES = [
   // West Coast
-  { id: 'seattle', name: 'Seattle', state: 'WA', lat: 47.6062, lng: -122.3321, hasAirport: true },
-  { id: 'sanfrancisco', name: 'San Francisco', state: 'CA', lat: 37.7749, lng: -122.4194, hasAirport: true },
-  { id: 'losangeles', name: 'Los Angeles', state: 'CA', lat: 34.0522, lng: -118.2437, hasAirport: true },
-  
+  { id: 'seattle', name: 'Seattle', state: 'WA', lat: 47.6062, lng: -122.3321, hasAirport: true, label: ['start', 14, 6] },
+  { id: 'sanfrancisco', name: 'San Francisco', state: 'CA', lat: 37.7749, lng: -122.4194, hasAirport: true, label: ['start', 14, 14] },
+  { id: 'losangeles', name: 'Los Angeles', state: 'CA', lat: 34.0522, lng: -118.2437, hasAirport: true, label: ['middle', -26, 34] },
+
   // Mountain / Southwest
-  { id: 'lasvegas', name: 'Las Vegas', state: 'NV', lat: 36.1699, lng: -115.1398, hasAirport: true },
-  { id: 'phoenix', name: 'Phoenix', state: 'AZ', lat: 33.4484, lng: -112.0740, hasAirport: false },
-  { id: 'saltlake', name: 'Salt Lake City', state: 'UT', lat: 40.7608, lng: -111.8910, hasAirport: false },
-  { id: 'denver', name: 'Denver', state: 'CO', lat: 39.7392, lng: -104.9903, hasAirport: true },
+  { id: 'lasvegas', name: 'Las Vegas', state: 'NV', lat: 36.1699, lng: -115.1398, hasAirport: true, label: ['start', 14, 6] },
+  { id: 'phoenix', name: 'Phoenix', state: 'AZ', lat: 33.4484, lng: -112.0740, hasAirport: false, label: ['middle', 0, 34] },
+  { id: 'saltlake', name: 'Salt Lake City', state: 'UT', lat: 40.7608, lng: -111.8910, hasAirport: false, label: ['start', 8, -18] },
+  { id: 'denver', name: 'Denver', state: 'CO', lat: 39.7392, lng: -104.9903, hasAirport: true, label: ['middle', 0, 30] },
 
   // Midwest & Plains
-  { id: 'minneapolis', name: 'Minneapolis', state: 'MN', lat: 44.9778, lng: -93.2650, hasAirport: true },
-  { id: 'kansascity', name: 'Kansas City', state: 'MO', lat: 39.0997, lng: -94.5786, hasAirport: false },
-  { id: 'chicago', name: 'Chicago', state: 'IL', lat: 41.8781, lng: -87.6298, hasAirport: true },
-  { id: 'detroit', name: 'Detroit', state: 'MI', lat: 42.3314, lng: -83.0458, hasAirport: false },
+  { id: 'minneapolis', name: 'Minneapolis', state: 'MN', lat: 44.9778, lng: -93.2650, hasAirport: true, label: ['middle', 0, -22] },
+  { id: 'kansascity', name: 'Kansas City', state: 'MO', lat: 39.0997, lng: -94.5786, hasAirport: false, label: ['start', 14, 20] },
+  { id: 'chicago', name: 'Chicago', state: 'IL', lat: 41.8781, lng: -87.6298, hasAirport: true, label: ['end', -14, 22] },
+  { id: 'detroit', name: 'Detroit', state: 'MI', lat: 42.3314, lng: -83.0458, hasAirport: false, label: ['middle', 0, 36] },
 
   // South
-  { id: 'dallas', name: 'Dallas', state: 'TX', lat: 32.7767, lng: -96.7970, hasAirport: true },
-  { id: 'houston', name: 'Houston', state: 'TX', lat: 29.7604, lng: -95.3698, hasAirport: true },
-  { id: 'neworleans', name: 'New Orleans', state: 'LA', lat: 29.9511, lng: -90.0715, hasAirport: false },
-  { id: 'nashville', name: 'Nashville', state: 'TN', lat: 36.1627, lng: -86.7816, hasAirport: false },
-  { id: 'atlanta', name: 'Atlanta', state: 'GA', lat: 33.7490, lng: -84.3880, hasAirport: true },
-  { id: 'miami', name: 'Miami', state: 'FL', lat: 25.7617, lng: -80.1918, hasAirport: true },
+  { id: 'dallas', name: 'Dallas', state: 'TX', lat: 32.7767, lng: -96.7970, hasAirport: true, label: ['end', -14, 26] },
+  { id: 'houston', name: 'Houston', state: 'TX', lat: 29.7604, lng: -95.3698, hasAirport: true, label: ['end', -15, 4] },
+  { id: 'neworleans', name: 'New Orleans', state: 'LA', lat: 29.9511, lng: -90.0715, hasAirport: false, label: ['middle', 0, 40] },
+  { id: 'nashville', name: 'Nashville', state: 'TN', lat: 36.1627, lng: -86.7816, hasAirport: false, label: ['end', -15, 6] },
+  { id: 'atlanta', name: 'Atlanta', state: 'GA', lat: 33.7490, lng: -84.3880, hasAirport: true, label: ['end', -14, 34] },
+  { id: 'miami', name: 'Miami', state: 'FL', lat: 25.7617, lng: -80.1918, hasAirport: true, label: ['start', 16, 6] },
 
   // East Coast
-  { id: 'washington', name: 'Washington D.C.', state: 'DC', lat: 38.9072, lng: -77.0369, hasAirport: true },
-  { id: 'newyork', name: 'New York City', state: 'NY', lat: 40.7128, lng: -74.0060, hasAirport: true },
-  { id: 'boston', name: 'Boston', state: 'MA', lat: 42.3601, lng: -71.0589, hasAirport: false }
+  { id: 'washington', name: 'Washington D.C.', short: 'Washington', state: 'DC', lat: 38.9072, lng: -77.0369, hasAirport: true, label: ['end', -15, 6] },
+  { id: 'newyork', name: 'New York City', short: 'New York', state: 'NY', lat: 40.7128, lng: -74.0060, hasAirport: true, label: ['start', 16, 12] },
+  { id: 'boston', name: 'Boston', state: 'MA', lat: 42.3601, lng: -71.0589, hasAirport: false, label: ['end', 0, -28] }
 ];
 
 // All distinct US states represented in the game
@@ -144,134 +145,461 @@ let state = {
   gameOver: false
 };
 
-let map = null;
-let markers = {};
-let polylines = {};
+// ---------------------------------------------------------------------------
+// Flat board map: a custom SVG of the USA drawn for this game.
+// No map tiles, no pan or zoom by accident. The whole board fits the screen.
+// ---------------------------------------------------------------------------
+const US_MAP = window.US_MAP_DATA || null;
+const BOARD_W = US_MAP ? US_MAP.width : 1000;
+const BOARD_H = US_MAP ? US_MAP.height : 620;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const MODE_INFO = {
+  train: { color: '#34d399', icon: '🚂', label: 'Train' },
+  road: { color: '#fbbf24', icon: '🚗', label: 'Road' },
+  flight: { color: '#c084fc', icon: '✈️', label: 'Flight' }
+};
+
+// Board placement per route:
+// straight route = [t], flight route = [side, curve, t].
+// t is where the mode icon badge sits on the route (0 = start city, 1 = end city).
+const ROUTE_LAYOUT = {
+  r_sea_sf: [0.50], r_sf_la: [0.58], r_la_lv: [0.50], r_la_phx: [0.62],
+  r_sea_slc: [0.52], r_sf_slc: [0.64], r_lv_slc: [0.36], r_slc_den: [0.54],
+  r_phx_den: [0.62], r_phx_dal: [0.44], r_den_kc: [0.58], r_den_min: [0.60],
+  r_min_chi: [0.46], r_kc_chi: [0.36], r_kc_dal: [0.60], r_chi_det: [0.64],
+  r_dal_hou: [0.50], r_hou_no: [0.64], r_no_atl: [0.36], r_dal_atl: [0.36],
+  r_atl_mia: [0.54], r_no_mia: [0.54], r_det_ny: [0.58], r_chi_nash: [0.36],
+  r_nash_atl: [0.50], r_atl_dc: [0.44], r_dc_ny: [0.50], r_ny_bos: [0.54],
+  r_air_sea_chi: [-1, 0.28, 0.43], r_air_la_chi: [1, 0.28, 0.52],
+  r_air_la_ny: [1, 0.28, 0.43], r_air_sf_ny: [-1, 0.28, 0.40],
+  r_air_chi_ny: [-1, 0.28, 0.52], r_air_dal_ny: [1, 0.16, 0.31],
+  r_air_atl_mia: [-1, 0.28, 0.75], r_air_den_atl: [1, 0.22, 0.31]
+};
+
+let board = null;
 let peerEngine = null;
 
-// Initialize Map
+// Albers equal-area conic projection for the contiguous 48 states.
+const _albers = (() => {
+  const RAD = Math.PI / 180;
+  const P1 = 29.5 * RAD, P2 = 45.5 * RAD, P0 = 37.5 * RAD, L0 = -96 * RAD;
+  const N = (Math.sin(P1) + Math.sin(P2)) / 2;
+  const C = Math.cos(P1) ** 2 + 2 * N * Math.sin(P1);
+  const R0 = Math.sqrt(C - 2 * N * Math.sin(P0)) / N;
+  return (lat, lng) => {
+    const phi = lat * RAD;
+    const rho = Math.sqrt(C - 2 * N * Math.sin(phi)) / N;
+    const th = N * (lng * RAD - L0);
+    return { x: rho * Math.sin(th), y: R0 - rho * Math.cos(th) };
+  };
+})();
+
+function projectCity(lat, lng) {
+  if (!US_MAP) return [0, 0];
+  const p = _albers(lat, lng);
+  return [p.x * US_MAP.proj.k + US_MAP.proj.tx, US_MAP.proj.ty - p.y * US_MAP.proj.k];
+}
+
+function svgEl(tag, attrs, parent) {
+  const el = document.createElementNS(SVG_NS, tag);
+  if (attrs) Object.keys(attrs).forEach(k => el.setAttribute(k, attrs[k]));
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+// Build the board once.
 function initMap() {
-  if (map) return;
+  if (board) return;
+  const svg = document.getElementById('usMapSvg');
+  if (!svg || !US_MAP) return;
 
-  // Centered on the Contiguous United States
-  map = L.map('usMap', {
-    center: [39.0, -96.5],
-    zoom: 4,
-    minZoom: 3,
-    maxZoom: 7,
-    worldCopyJump: false,
-    maxBounds: [[20, -135], [52, -60]]
+  svg.setAttribute('viewBox', `0 0 ${BOARD_W} ${BOARD_H}`);
+  svg.innerHTML = `
+    <defs>
+      <pattern id="bothPattern" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="12" height="12" fill="#22406b"></rect>
+        <rect width="6" height="12" fill="#6b2340"></rect>
+      </pattern>
+      <radialGradient id="boardGlow" cx="50%" cy="45%" r="72%">
+        <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.10"></stop>
+        <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"></stop>
+      </radialGradient>
+    </defs>
+    <rect x="0" y="0" width="${BOARD_W}" height="${BOARD_H}" fill="url(#boardGlow)"></rect>
+    <g id="stateLayer"></g>
+    <g id="routeLayer"></g>
+    <g id="badgeLayer"></g>
+    <g id="nodeLayer"></g>
+    <g id="labelLayer"></g>
+  `;
+
+  board = {
+    svg,
+    stateLayer: svg.querySelector('#stateLayer'),
+    routeLayer: svg.querySelector('#routeLayer'),
+    badgeLayer: svg.querySelector('#badgeLayer'),
+    nodeLayer: svg.querySelector('#nodeLayer'),
+    labelLayer: svg.querySelector('#labelLayer'),
+    states: {},
+    routes: {},
+    labels: [],
+    cityRings: {},
+    cityMap: {},
+    view: { zoom: 1, cx: BOARD_W / 2, cy: BOARD_H / 2 },
+    pointers: new Map(),
+    drag: null,
+    pinch: null,
+    panMoved: false
+  };
+
+  // 1. State shapes
+  Object.keys(US_MAP.states).forEach(abbr => {
+    board.states[abbr] = svgEl('path', {
+      d: US_MAP.states[abbr],
+      class: 'state-shape',
+      'data-state': abbr
+    }, board.stateLayer);
   });
 
-  // Esri World Physical / Shaded Relief Map (No street names or highways)
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Physical_Map/MapServer/tile/{z}/{y}/{x}', {
-    maxZoom: 8,
-    attribution: 'Tiles &copy; Esri &mdash; US National Park Service'
-  }).addTo(map);
+  // 2. City positions on the board
+  US_CITIES.forEach(c => {
+    const [x, y] = projectCity(c.lat, c.lng);
+    c.x = x;
+    c.y = y;
+    board.cityMap[c.id] = c;
+  });
 
-  const cityMap = {};
-  US_CITIES.forEach(c => cityMap[c.id] = c);
-
-  // Compute KM for each route
-  US_ROUTES.forEach(route => {
-    const from = cityMap[route.from];
-    const to = cityMap[route.to];
+  // 3. Routes (hit area, dark casing, colored line, second-mode overlay).
+  // Flight arcs are drawn first so that at crossings a tap picks the overland route.
+  const isAirRoute = r => r.modes.length === 1 && r.modes[0] === 'flight';
+  const orderedRoutes = [...US_ROUTES].sort((a, b) => Number(isAirRoute(b)) - Number(isAirRoute(a)));
+  orderedRoutes.forEach(route => {
+    const from = board.cityMap[route.from];
+    const to = board.cityMap[route.to];
     route.km = calculateHaversineDistance(from.lat, from.lng, to.lat, to.lng);
+    const geo = routeGeometry(route);
+    route._geo = geo;
 
-    // Multi-color dash pattern visualization:
-    // Train (Green #10b981), Road (Yellow #facc15), Flight (Dark Purple #581c87 / #7e22ce)
-    let primaryColor = '#10b981';
-    let dashStyle = null;
+    const g = svgEl('g', {
+      class: isAirRoute(route) ? 'route is-air' : 'route',
+      'data-route': route.id
+    }, board.routeLayer);
 
-    if (route.modes.includes('flight') && !route.modes.includes('train')) {
-      primaryColor = '#6b21a8'; // Dark Purple
-      dashStyle = '10, 8';
-    } else if (route.modes.includes('road') && !route.modes.includes('train')) {
-      primaryColor = '#facc15'; // Yellow solid
-    } else if (route.modes.includes('train') && route.modes.includes('road')) {
-      primaryColor = '#10b981'; // Green with yellow dots
-      dashStyle = '12, 6';
-    }
+    const title = svgEl('title', {}, g);
+    const modeText = route.modes.map(m => MODE_INFO[m].icon + ' ' + MODE_INFO[m].label).join(' OR ');
+    title.textContent = `${from.name} (${from.state}) ↔ ${to.name} (${to.state}) • ${route.km.toLocaleString()} km • ${modeText} • costs ${route.cost} ticket${route.cost > 1 ? 's' : ''}`;
 
-    const latlngs = [[from.lat, from.lng], [to.lat, to.lng]];
+    const hit = svgEl('path', { d: geo.d, class: 'route-hit' }, g);
+    const casing = svgEl('path', { d: geo.d, class: 'route-casing' }, g);
+    const line = svgEl('path', { d: geo.d, class: 'route-line' }, g);
+    const overlay = svgEl('path', { d: geo.d, class: 'route-overlay' }, g);
 
-    // Apply offset for air routes so they curve / don't overlap overland routes
-    if (route.offset) {
-      const midLat = (from.lat + to.lat) / 2 + (route.offset / 10);
-      const midLng = (from.lng + to.lng) / 2;
-      latlngs.splice(1, 0, [midLat, midLng]);
-    }
+    hit.addEventListener('click', () => {
+      if (board && board.panMoved) return;
+      handleRouteClick(route.id);
+    });
 
-    const line = L.polyline(latlngs, {
-      color: primaryColor,
-      weight: 8, // Thicker stroke for easy clicking on mobile & desktop
-      opacity: 0.85,
-      dashArray: dashStyle,
-      interactive: true,
-      className: 'clickable-route'
-    }).addTo(map);
-
-    const modeList = route.modes.map(m => {
-      if (m === 'train') return '<span style="color:#10b981;">🚂 Train</span>';
-      if (m === 'road') return '<span style="color:#facc15;">🚗 Road</span>';
-      if (m === 'flight') return '<span style="color:#a855f7;">✈️ Flight</span>';
-      return m;
-    }).join(' OR ');
-
-    line.bindTooltip(`
-      <b>${from.name} (${from.state}) ↔ ${to.name} (${to.state})</b><br>
-      Distance: <b>${route.km.toLocaleString()} km</b><br>
-      Supports: <b>${modeList}</b> (Costs ${route.cost}x tickets)<br>
-      <i>Rule: 1 mode type per state per player!</i>
-    `, { sticky: true });
-
-    line.on('click', () => handleRouteClick(route.id));
-    polylines[route.id] = { line, defaultColor: primaryColor, defaultDash: dashStyle };
+    board.routes[route.id] = { route, g, hit, casing, line, overlay, badge: null };
   });
 
-  // Render City Markers (Pins) with Live Capacity Pips
-  renderCityPins();
+  // 4. Mode icon badges (placed on the route, clicks go through to the line)
+  US_ROUTES.forEach(route => {
+    const item = board.routes[route.id];
+    const g = svgEl('g', {
+      class: 'route-badge',
+      transform: `translate(${route._geo.bx.toFixed(1)}, ${route._geo.by.toFixed(1)})`
+    }, board.badgeLayer);
+    const w = route.modes.length > 1 ? 46 : 28;
+    const rect = svgEl('rect', {
+      x: (-w / 2).toFixed(1), y: '-13', width: String(w), height: '26', rx: '13',
+      fill: 'rgba(6, 13, 28, 0.92)', stroke: '#334155'
+    }, g);
+    const text = svgEl('text', { x: '0', y: '1' }, g);
+    item.badge = { g, rect, text, w };
+  });
 
-  // Highlight turn indicator when turn is active
+  // 5. City nodes (airport hubs get a plane) and name labels
+  US_CITIES.forEach(city => {
+    const nodeG = svgEl('g', {
+      class: 'city-node',
+      'data-city': city.id,
+      transform: `translate(${city.x.toFixed(1)}, ${city.y.toFixed(1)})`
+    }, board.nodeLayer);
+    const ringsG = svgEl('g', { class: 'city-rings' }, nodeG);
+    const r = city.hasAirport ? 14 : 11;
+    svgEl('circle', {
+      r: String(r),
+      fill: '#0b1528',
+      stroke: city.hasAirport ? '#f472b6' : '#38bdf8',
+      'stroke-width': '3'
+    }, nodeG);
+    if (city.hasAirport) {
+      const glyph = svgEl('text', { x: '0', y: '1', class: 'hub-glyph' }, nodeG);
+      glyph.textContent = '✈️';
+    } else {
+      svgEl('circle', { r: '3.2', fill: '#e0f2fe' }, nodeG);
+    }
+
+    const labelG = svgEl('g', { class: 'city-label' }, board.labelLayer);
+    const spec = city.label || ['middle', 0, 30];
+    const anchor = spec[0] === 'start' ? 'start' : (spec[0] === 'end' ? 'end' : 'middle');
+    const text = svgEl('text', { x: '0', y: '0', 'text-anchor': anchor }, labelG);
+    const nameSpan = svgEl('tspan', {}, text);
+    nameSpan.textContent = city.short || city.name;
+    const stateSpan = svgEl('tspan', { class: 'city-state', dx: '5' }, text);
+    stateSpan.textContent = city.state;
+    const rect = svgEl('rect', { rx: '8', ry: '8' }, labelG);
+    labelG.insertBefore(rect, text);
+    labelG.setAttribute('transform', `translate(${(city.x + spec[1]).toFixed(1)}, ${(city.y + spec[2]).toFixed(1)})`);
+    board.labels.push({ city, g: labelG, rect, text });
+
+    board.cityRings[city.id] = { ringsG, r };
+  });
+
+  sizeCityLabels();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => sizeCityLabels());
+  }
+
+  updateBoardView();
+  bindBoardControls();
+  renderCityPins();
+  updateVisuals();
   updateTurnIndicator();
 }
 
-function renderCityPins() {
-  US_CITIES.forEach(city => {
-    const iconHtml = `
-      <div class="pin-circle ${city.hasAirport ? 'has-airport' : ''}"></div>
-      <div class="pin-label">
-        <span>${city.name} (${city.state})${city.hasAirport ? ' ✈️' : ''}</span>
-      </div>
-    `;
+// Route curve + badge position on the board.
+function routeGeometry(route) {
+  const a = board.cityMap[route.from];
+  const b = board.cityMap[route.to];
+  const layout = ROUTE_LAYOUT[route.id] || [0.5];
+  const isAir = route.modes.length === 1 && route.modes[0] === 'flight' && layout.length === 3;
 
-    if (markers[city.id]) {
-      const icon = L.divIcon({
-        className: 'city-pin',
-        html: iconHtml,
-        iconSize: [80, 36],
-        iconAnchor: [40, 8]
-      });
-      markers[city.id].setIcon(icon);
-      markers[city.id].setPopupContent(`
-        <b>${city.name}, ${city.state}</b><br>
-        ${city.hasAirport ? '✈️ Major Air Hub (Supports Flights)' : '🚂 Overland Hub (Train / Road)'}
-      `);
-    } else {
-      const icon = L.divIcon({
-        className: 'city-pin',
-        html: iconHtml,
-        iconSize: [80, 36],
-        iconAnchor: [40, 8]
-      });
-      const marker = L.marker([city.lat, city.lng], { icon }).addTo(map);
-      marker.bindPopup(`
-        <b>${city.name}, ${city.state}</b><br>
-        ${city.hasAirport ? '✈️ Major Air Hub (Supports Flights)' : '🚂 Overland Hub (Train / Road)'}
-      `);
-      markers[city.id] = marker;
+  if (isAir) {
+    const side = layout[0], fac = layout[1], t = layout[2];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L, ny = dx / L;
+    const cx = (a.x + b.x) / 2 + nx * L * fac * side;
+    const cy = (a.y + b.y) / 2 + ny * L * fac * side;
+    const d = `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+    const u = 1 - t;
+    return {
+      d,
+      bx: u * u * a.x + 2 * u * t * cx + t * t * b.x,
+      by: u * u * a.y + 2 * u * t * cy + t * t * b.y
+    };
+  }
+
+  const t = layout[0];
+  return {
+    d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} L${b.x.toFixed(1)},${b.y.toFixed(1)}`,
+    bx: a.x + (b.x - a.x) * t,
+    by: a.y + (b.y - a.y) * t
+  };
+}
+
+// Size the city name boxes from the real text width.
+function sizeCityLabels() {
+  if (!board) return;
+  board.labels.forEach(({ rect, text, city }) => {
+    let len = 0;
+    try { len = text.getComputedTextLength(); } catch (e) {}
+    if (!len) {
+      const shortName = city.short || city.name;
+      len = shortName.length * 8.6 + city.state.length * 6.6 + 10;
+    }
+    const anchor = (city.label && city.label[0]) || 'middle';
+    const x = anchor === 'start' ? -8 : (anchor === 'end' ? -len - 8 : -len / 2 - 8);
+    rect.setAttribute('x', x.toFixed(1));
+    rect.setAttribute('y', '-19');
+    rect.setAttribute('width', (len + 16).toFixed(1));
+    rect.setAttribute('height', '28');
+  });
+}
+
+// Kept as a small hook for old call sites: ring colors are set in updateVisuals().
+function renderCityPins() {
+  if (!board) return;
+  sizeCityLabels();
+}
+
+// ---- Board view: fit by default, optional zoom and drag ----
+function updateBoardView() {
+  if (!board) return;
+  const svg = board.svg;
+  const v = board.view;
+  v.zoom = Math.max(1, Math.min(4, v.zoom));
+  const vw = BOARD_W / v.zoom;
+  const vh = BOARD_H / v.zoom;
+  v.cx = Math.min(BOARD_W - vw / 2, Math.max(vw / 2, v.cx));
+  v.cy = Math.min(BOARD_H - vh / 2, Math.max(vh / 2, v.cy));
+  svg.setAttribute('viewBox', `${(v.cx - vw / 2).toFixed(2)} ${(v.cy - vh / 2).toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}`);
+  svg.classList.toggle('zoomed', v.zoom > 1.02);
+}
+
+function clientToBoard(clientX, clientY) {
+  try {
+    const pt = board.svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = board.svg.getScreenCTM();
+    if (ctm) {
+      const p = pt.matrixTransform(ctm.inverse());
+      return { x: p.x, y: p.y };
+    }
+  } catch (e) {}
+  return { x: board.view.cx, y: board.view.cy };
+}
+
+function zoomBoardBy(factor) {
+  if (!board) return;
+  board.view.zoom = Math.max(1, Math.min(4, board.view.zoom * factor));
+  updateBoardView();
+}
+
+function zoomBoardAtPoint(factor, p) {
+  const v = board.view;
+  const z0 = v.zoom;
+  const z1 = Math.max(1, Math.min(4, z0 * factor));
+  if (z1 === z0) return;
+  const vw0 = BOARD_W / z0, vh0 = BOARD_H / z0;
+  const vx0 = v.cx - vw0 / 2, vy0 = v.cy - vh0 / 2;
+  const vw1 = BOARD_W / z1, vh1 = BOARD_H / z1;
+  const vx1 = p.x - (p.x - vx0) * (z0 / z1);
+  const vy1 = p.y - (p.y - vy0) * (z0 / z1);
+  v.zoom = z1;
+  v.cx = vx1 + vw1 / 2;
+  v.cy = vy1 + vh1 / 2;
+  updateBoardView();
+}
+
+function resetBoardView() {
+  if (!board) return;
+  board.view.zoom = 1;
+  board.view.cx = BOARD_W / 2;
+  board.view.cy = BOARD_H / 2;
+  updateBoardView();
+}
+
+function bindBoardControls() {
+  const svg = board.svg;
+
+  const zoomIn = document.getElementById('zoomInBtn');
+  const zoomOut = document.getElementById('zoomOutBtn');
+  const zoomFit = document.getElementById('zoomFitBtn');
+  if (zoomIn) zoomIn.addEventListener('click', () => zoomBoardBy(1.5));
+  if (zoomOut) zoomOut.addEventListener('click', () => zoomBoardBy(1 / 1.5));
+  if (zoomFit) zoomFit.addEventListener('click', resetBoardView);
+
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const p = clientToBoard(e.clientX, e.clientY);
+    zoomBoardAtPoint(e.deltaY < 0 ? 1.15 : 1 / 1.15, p);
+  }, { passive: false });
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    board.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (board.pointers.size === 1) {
+      board.drag = {
+        id: e.pointerId,
+        startX: e.clientX, startY: e.clientY,
+        lastX: e.clientX, lastY: e.clientY,
+        moved: false, scrolling: false
+      };
+      board.pinch = null;
+    } else if (board.pointers.size === 2) {
+      const pts = [...board.pointers.values()];
+      board.pinch = { dLast: dist(pts[0], pts[1]) || 1, mLast: mid(pts[0], pts[1]) };
+      board.drag = null;
+      board.panMoved = true;
     }
   });
+
+  svg.addEventListener('pointermove', (e) => {
+    if (!board.pointers.has(e.pointerId)) return;
+    board.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Two fingers: pinch to zoom the board around the finger midpoint.
+    if (board.pinch && board.pointers.size >= 2) {
+      const pts = [...board.pointers.values()];
+      const d = dist(pts[0], pts[1]) || 1;
+      const m = mid(pts[0], pts[1]);
+      const pinch = board.pinch;
+      const pUnder = clientToBoard(pinch.mLast.x, pinch.mLast.y);
+      zoomBoardAtPoint(d / pinch.dLast, pUnder);
+      const pNow = clientToBoard(m.x, m.y);
+      board.view.cx += pUnder.x - pNow.x;
+      board.view.cy += pUnder.y - pNow.y;
+      updateBoardView();
+      pinch.dLast = d;
+      pinch.mLast = m;
+      board.panMoved = true;
+      return;
+    }
+
+    const drag = board.drag;
+    if (!drag || drag.id !== e.pointerId) return;
+
+    if (board.view.zoom <= 1.02) {
+      // Not zoomed: a vertical swipe scrolls the page like normal.
+      if (drag.scrolling) {
+        window.scrollBy(0, drag.lastY - e.clientY);
+        drag.lastY = e.clientY;
+        board.panMoved = true;
+        return;
+      }
+      const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+      if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+        drag.scrolling = true;
+        drag.moved = true;
+        board.panMoved = true;
+        drag.lastY = e.clientY;
+      }
+      return;
+    }
+
+    // Zoomed: one finger or mouse drag moves the board.
+    if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 5) {
+      drag.moved = true;
+      board.panMoved = true;
+      svg.classList.add('dragging');
+      try { svg.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+    if (drag.moved) {
+      const pA = clientToBoard(drag.lastX, drag.lastY);
+      const pB = clientToBoard(e.clientX, e.clientY);
+      board.view.cx += pA.x - pB.x;
+      board.view.cy += pA.y - pB.y;
+      updateBoardView();
+      drag.lastX = e.clientX;
+      drag.lastY = e.clientY;
+    }
+  });
+
+  const endPointer = (e) => {
+    board.pointers.delete(e.pointerId);
+    if (board.pinch) {
+      if (board.pointers.size < 2) board.pinch = null;
+      if (board.pointers.size === 1) {
+        const entry = [...board.pointers.entries()][0];
+        board.drag = { id: entry[0], startX: entry[1].x, startY: entry[1].y, lastX: entry[1].x, lastY: entry[1].y, moved: true, scrolling: false };
+      }
+    }
+    if (board.drag && board.drag.id === e.pointerId) board.drag = null;
+    svg.classList.remove('dragging');
+    if (board.pointers.size === 0) {
+      // Let a normal tap click run, then clear the drag flag.
+      setTimeout(() => { if (board) board.panMoved = false; }, 90);
+    }
+  };
+  svg.addEventListener('pointerup', endPointer);
+  svg.addEventListener('pointercancel', endPointer);
 }
 
 // Check player ticket affordability
@@ -532,41 +860,118 @@ function checkMissions() {
   }
 }
 
+function setBadgeWidth(item, w) {
+  if (item.badge.w === w) return;
+  item.badge.w = w;
+  item.badge.rect.setAttribute('x', (-w / 2).toFixed(1));
+  item.badge.rect.setAttribute('width', String(w));
+}
+
 function updateVisuals() {
-  Object.keys(polylines).forEach(rid => {
-    const item = polylines[rid];
-    const claim = state.claimed[rid];
-    if (claim) {
-      // Determine claimed team color
-      const teamColor = claim.player === 1 ? state.p1Color : state.p2Color;
+  if (!board) return;
 
-      // Visual distinction based on mode placed so players know what vehicle was placed
-      // Train = Solid, Road = Dense Dash, Flight = Double Dot
-      let placedDash = null;
-      let placedWeight = 6;
-      if (claim.mode === 'road') {
-        placedDash = '8, 4';
-        placedWeight = 5;
-      } else if (claim.mode === 'flight') {
-        placedDash = '2, 6';
-        placedWeight = 6;
+  // City owners: which player has a claimed route that touches the city.
+  const cityOwners = {};
+  const addOwner = (cityId, player) => {
+    if (!cityOwners[cityId]) cityOwners[cityId] = new Set();
+    cityOwners[cityId].add(player);
+  };
+  const markRoutes = (routeIds, player) => (routeIds || []).forEach(rid => {
+    const r = US_ROUTES.find(x => x.id === rid);
+    if (!r) return;
+    addOwner(r.from, player);
+    addOwner(r.to, player);
+  });
+  markRoutes(state.p1Routes, 1);
+  markRoutes(state.p2Routes, 2);
+
+  // State fills: blue key, red key, or both.
+  Object.keys(board.states).forEach(abbr => {
+    let owner = 0;
+    US_CITIES.forEach(c => {
+      if (c.state !== abbr) return;
+      const set = cityOwners[c.id];
+      if (set) {
+        if (set.has(1)) owner |= 1;
+        if (set.has(2)) owner |= 2;
       }
+    });
+    const el = board.states[abbr];
+    el.classList.toggle('state-p1', owner === 1);
+    el.classList.toggle('state-p2', owner === 2);
+    el.classList.toggle('state-both', owner === 3);
+  });
 
-      item.line.setStyle({
-        color: teamColor,
-        weight: placedWeight,
-        opacity: 0.95,
-        dashArray: placedDash
-      });
+  // City hub rings in the team color.
+  US_CITIES.forEach(city => {
+    const info = board.cityRings[city.id];
+    if (!info) return;
+    const set = cityOwners[city.id];
+    const players = set ? [...set].sort() : [];
+    while (info.ringsG.firstChild) info.ringsG.removeChild(info.ringsG.firstChild);
+    players.forEach((player, i) => {
+      csvgElRing(info, player, i);
+    });
+  });
+
+  // Routes + mode badges.
+  Object.keys(board.routes).forEach(rid => {
+    const item = board.routes[rid];
+    const route = item.route;
+    const claim = state.claimed[rid];
+    const isFlightOnly = route.modes.length === 1 && route.modes[0] === 'flight';
+    const baseColor = isFlightOnly
+      ? MODE_INFO.flight.color
+      : (route.modes.includes('train') ? MODE_INFO.train.color : MODE_INFO.road.color);
+
+    if (claim) {
+      const teamColor = claim.player === 1 ? state.p1Color : state.p2Color;
+      const dash = claim.mode === 'road' ? '13 7' : (claim.mode === 'flight' ? '3 11' : null);
+      item.line.setAttribute('stroke', teamColor);
+      item.line.setAttribute('stroke-width', '8.5');
+      if (dash) item.line.setAttribute('stroke-dasharray', dash);
+      else item.line.removeAttribute('stroke-dasharray');
+      item.overlay.setAttribute('display', 'none');
+      item.g.classList.add('is-claimed');
+
+      // Badge shows the mode used to claim, in the team color.
+      item.badge.rect.setAttribute('fill', teamColor);
+      item.badge.rect.setAttribute('stroke', 'rgba(255,255,255,0.85)');
+      item.badge.text.textContent = (MODE_INFO[claim.mode] || MODE_INFO.train).icon;
+      setBadgeWidth(item, 28);
     } else {
-      item.line.setStyle({
-        color: item.defaultColor,
-        weight: 5,
-        opacity: 0.85,
-        dashArray: item.defaultDash
-      });
+      item.line.setAttribute('stroke', baseColor);
+      item.line.setAttribute('stroke-width', '7');
+      if (isFlightOnly) item.line.setAttribute('stroke-dasharray', '16 11');
+      else item.line.removeAttribute('stroke-dasharray');
+
+      // Train + Road route shows a green line with yellow stripes.
+      if (route.modes.includes('train') && route.modes.includes('road')) {
+        item.overlay.setAttribute('display', '');
+        item.overlay.setAttribute('stroke', MODE_INFO.road.color);
+        item.overlay.setAttribute('stroke-dasharray', '7 7');
+      } else {
+        item.overlay.setAttribute('display', 'none');
+      }
+      item.g.classList.remove('is-claimed');
+
+      item.badge.rect.setAttribute('fill', 'rgba(6, 13, 28, 0.92)');
+      item.badge.rect.setAttribute('stroke', baseColor);
+      item.badge.text.textContent = route.modes.map(m => MODE_INFO[m].icon).join('');
+      setBadgeWidth(item, route.modes.length > 1 ? 46 : 28);
     }
   });
+}
+
+function csvgElRing(info, player, index) {
+  const color = player === 1 ? state.p1Color : state.p2Color;
+  svgEl('circle', {
+    r: String(info.r + 5 + index * 5),
+    fill: 'none',
+    stroke: color,
+    'stroke-width': '3',
+    opacity: '0.95'
+  }, info.ringsG);
 }
 
 function updateUI() {
@@ -978,9 +1383,9 @@ document.getElementById('vicPlayAgainBtn').addEventListener('click', () => {
   resetGameSession();
 });
 
-// Reset Map View
+// Reset Board View
 document.getElementById('centerMapBtn').addEventListener('click', () => {
-  if (map) map.setView([39.0, -96.5], 4);
+  resetBoardView();
 });
 
 // Forfeit

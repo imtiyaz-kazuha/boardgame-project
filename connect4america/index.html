@@ -8,15 +8,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
-  <!-- Leaflet CSS -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <link rel="stylesheet" href="../shared/common.css">
   <link rel="stylesheet" href="../shared/mobile.css">
   
   <!-- PeerJS -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <!-- Leaflet JS -->
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="../shared/peer-engine.js"></script>
 
   <style>
@@ -136,16 +132,7 @@
       margin-bottom: 8px;
       transition: all 0.2s;
     }
-    /* Clickable route styling for Leaflet SVG path */
-    .clickable-route {
-      cursor: pointer !important;
-      transition: stroke-width 0.15s ease, opacity 0.15s ease;
-    }
-    .clickable-route:hover {
-      stroke-width: 13px !important;
-      opacity: 1 !important;
-      filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.7));
-    }
+    /* ---------- Game board (custom flat SVG map of the USA) ---------- */
     .map-wrapper {
       position: relative;
       border-radius: var(--radius-lg);
@@ -155,111 +142,203 @@
       flex-direction: column;
       box-shadow: 0 10px 30px rgba(0,0,0,0.6);
       min-height: 540px;
+      background: #050a15;
     }
-    #usMap {
+    .game-board {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #0f2348 0%, #081226 55%, #050a15 100%);
+    }
+    #usMapSvg {
       width: 100%;
       height: 100%;
-      background: #0b1528;
-      z-index: 1;
+      display: block;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: default;
     }
+    #usMapSvg.zoomed { cursor: grab; }
+    #usMapSvg.dragging { cursor: grabbing; }
 
-    /* Shaded relief tile styling */
-    .leaflet-tile {
-      filter: saturate(1.15) contrast(1.1) brightness(0.9);
+    /* State shapes: tinted when a player connects a city in that state */
+    .state-shape {
+      fill: #152846;
+      stroke: #365b92;
+      stroke-width: 1.2;
+      stroke-linejoin: round;
+      transition: fill 0.35s ease, stroke 0.35s ease;
     }
-    .leaflet-container {
-      background: #020617 !important;
-      font-family: var(--font-family) !important;
-    }
-    .leaflet-popup-content-wrapper {
-      background: rgba(15, 23, 42, 0.95) !important;
-      backdrop-filter: blur(8px);
-      color: #f8fafc !important;
-      border: 1px solid var(--border-color);
-      border-radius: 12px !important;
-    }
-    .leaflet-popup-tip {
-      background: rgba(15, 23, 42, 0.95) !important;
-    }
+    .state-shape.state-p1 { fill: #17466b; stroke: #38bdf8; stroke-width: 1.5; }
+    .state-shape.state-p2 { fill: #5b2036; stroke: #fb7185; stroke-width: 1.5; }
+    .state-shape.state-both { fill: url(#bothPattern); stroke: #c084fc; stroke-width: 1.5; }
 
-    /* State Capital / Hub Pins with Capacity Pips */
-    .city-pin {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
+    /* Routes */
+    .route { cursor: pointer; }
+    .route-hit {
+      fill: none;
+      stroke: transparent;
+      stroke-width: 30;
+      stroke-linecap: round;
+      pointer-events: stroke;
       cursor: pointer;
     }
-    .pin-circle {
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
-      background: #38bdf8;
-      border: 2px solid #ffffff;
-      box-shadow: 0 0 10px #38bdf8;
-      transition: all 0.2s;
-    }
-    .has-airport {
-      background: #ec4899 !important;
-      box-shadow: 0 0 12px #ec4899 !important;
-    }
-    .pin-full {
-      background: #475569 !important;
-      border-color: #ef4444 !important;
-      box-shadow: 0 0 12px rgba(239, 68, 68, 0.8) !important;
-    }
-    .pin-circle:hover {
-      transform: scale(1.35);
-    }
-    .pin-label {
-      background: rgba(15, 23, 42, 0.95);
-      border: 1px solid rgba(255,255,255,0.2);
-      padding: 2px 7px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 700;
-      color: #f1f5f9;
-      margin-top: 3px;
-      white-space: nowrap;
+    .route.is-air .route-hit { stroke-width: 22; }
+    .route.is-air .route-casing { stroke-width: 11; opacity: 0.7; }
+    .route-casing {
+      fill: none;
+      stroke: #050a15;
+      stroke-width: 12;
+      stroke-linecap: round;
+      opacity: 0.8;
       pointer-events: none;
+    }
+    .route-line, .route-overlay {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      pointer-events: none;
+      transition: stroke-width 0.15s ease;
+    }
+    .route-line { stroke-width: 7; }
+    .route-overlay { stroke-width: 7; stroke-linecap: butt; }
+    .route:hover .route-line { stroke-width: 10; }
+    .route.is-claimed .route-casing { opacity: 1; }
+
+    /* Mode icon badges on the routes */
+    .route-badge { pointer-events: none; }
+    .route-badge rect { stroke-width: 1.8; }
+    .route-badge text {
+      font-size: 14px;
+      text-anchor: middle;
+      dominant-baseline: central;
+      pointer-events: none;
+    }
+
+    /* City nodes and labels */
+    .city-node, .city-label { pointer-events: none; }
+    .city-label rect {
+      fill: rgba(6, 13, 28, 0.92);
+      stroke: rgba(148, 163, 184, 0.4);
+      stroke-width: 1;
+    }
+    .city-label text {
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+      font-size: 15px;
+      font-weight: 800;
+      fill: #f1f5f9;
+    }
+    .city-label .city-state { font-size: 10.5px; font-weight: 700; fill: #7dd3fc; }
+    .city-node .hub-glyph {
+      font-size: 12px;
+      text-anchor: middle;
+      dominant-baseline: central;
+      pointer-events: none;
+    }
+
+    /* Board overlays: legend, zoom buttons, hint */
+    .board-legend {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      z-index: 4;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      align-items: center;
+      max-width: calc(100% - 150px);
+      padding: 7px 12px;
+      border-radius: 12px;
+      background: rgba(6, 13, 28, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      backdrop-filter: blur(8px);
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: #cbd5e1;
+      pointer-events: none;
+    }
+    .board-legend .lg { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .board-legend .lg-sample {
+      display: inline-block;
+      width: 26px;
+      height: 4px;
+      border-radius: 3px;
+      background: #34d399;
+    }
+    .board-legend .lg-sample.both {
+      background: repeating-linear-gradient(90deg, #34d399 0 6px, #fbbf24 6px 12px);
+    }
+    .board-legend .lg-sample.road { background: #fbbf24; }
+    .board-legend .lg-sample.flight {
+      height: 0;
+      border-top: 4px dashed #c084fc;
+      background: none;
+      border-radius: 0;
+    }
+    .board-legend .lg-hub {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 3px solid #f472b6;
+      background: #0b1528;
+    }
+    .board-zoom {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      z-index: 5;
       display: flex;
       flex-direction: column;
-      align-items: center;
-      gap: 2px;
+      gap: 6px;
     }
-    .pin-pips-row {
+    .zoom-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(6, 13, 28, 0.85);
+      color: #e2e8f0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
       display: flex;
-      gap: 3px;
-      margin-top: 1px;
+      align-items: center;
+      justify-content: center;
+      transition: border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
     }
-    .slot-pip {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: rgba(255, 255, 255, 0.25);
-      border: 1px solid rgba(255, 255, 255, 0.4);
+    .zoom-btn:hover { border-color: #38bdf8; color: #fff; }
+    .zoom-btn:active { transform: scale(0.94); }
+    .board-hint {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 4;
+      pointer-events: none;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(6, 13, 28, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #cbd5e1;
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+      animation: hintFade 0.6s ease 9s forwards;
     }
-    .pip-p1 {
-      background: #38bdf8 !important;
-      border-color: #38bdf8 !important;
-      box-shadow: 0 0 4px #38bdf8;
-    }
-    .pip-p2 {
-      background: #f43f5e !important;
-      border-color: #f43f5e !important;
-      box-shadow: 0 0 4px #f43f5e;
-    }
+    @keyframes hintFade { to { opacity: 0; } }
 
     /* State Connection Progress HUD */
     .state-bar-box {
-      position: absolute;
-      top: 14px;
-      left: 14px;
-      right: 14px;
-      z-index: 10;
+      margin: 12px 12px 0;
+      flex-shrink: 0;
       background: rgba(15, 23, 42, 0.9);
       backdrop-filter: blur(12px);
-      padding: 12px 18px;
+      padding: 10px 16px;
       border-radius: var(--radius-md);
       border: 1px solid var(--border-color);
       display: flex;
@@ -308,17 +387,24 @@
         gap: 12px;
       }
       .map-wrapper {
-        min-height: 380px;
-        height: 52vh;
+        min-height: 0;
+        height: auto;
         border-radius: 12px;
       }
       .state-bar-box {
-        top: 8px;
-        left: 8px;
-        right: 8px;
+        margin: 8px 8px 0;
         padding: 8px 12px;
         gap: 4px;
       }
+      .game-board {
+        flex: none;
+        height: auto;
+        aspect-ratio: 1000 / 620;
+      }
+      .board-legend { display: none; }
+      .board-zoom { right: 8px; bottom: 8px; }
+      .zoom-btn { width: 34px; height: 34px; font-size: 1rem; border-radius: 10px; }
+      .board-hint { top: 6px; font-size: 0.66rem; padding: 4px 10px; }
       .state-bar-box > div:first-child {
         font-size: 0.75rem !important;
       }
@@ -550,8 +636,26 @@
         </div>
       </div>
 
-      <!-- OpenStreetMap Physical Relief Container -->
-      <div id="usMap"></div>
+      <!-- Flat USA game board (custom SVG) -->
+      <div id="usMap" class="game-board">
+        <svg id="usMapSvg" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Map of the United States with 20 hub cities and transit routes"></svg>
+
+        <div class="board-legend" aria-hidden="true">
+          <span class="lg"><i class="lg-sample"></i>🚂 Train</span>
+          <span class="lg"><i class="lg-sample both"></i>🚂 / 🚗 Train or Road</span>
+          <span class="lg"><i class="lg-sample road"></i>🚗 Road</span>
+          <span class="lg"><i class="lg-sample flight"></i>✈️ Flight</span>
+          <span class="lg"><i class="lg-hub"></i>✈️ Airport hub</span>
+        </div>
+
+        <div class="board-zoom">
+          <button type="button" id="zoomInBtn" class="zoom-btn" title="Zoom in" aria-label="Zoom in">＋</button>
+          <button type="button" id="zoomOutBtn" class="zoom-btn" title="Zoom out" aria-label="Zoom out">－</button>
+          <button type="button" id="zoomFitBtn" class="zoom-btn" title="Show whole board" aria-label="Show whole board">⤢</button>
+        </div>
+
+        <div id="boardHint" class="board-hint">Tap a route to claim it • Use ＋ to zoom on small screens</div>
+      </div>
     </section>
 
     <!-- Sidebar Control Center -->
@@ -591,7 +695,7 @@
         <div class="legend-box" style="margin-bottom: 12px;">
           <div class="legend-item"><div class="legend-dot" style="background:#10b981;"></div>🚂 Train</div>
           <div class="legend-item"><div class="legend-dot" style="background:#facc15;"></div>🚗 Road</div>
-          <div class="legend-item"><div class="legend-dot" style="background:#7e22ce;"></div>✈️ Flight (Dark Purple)</div>
+          <div class="legend-item"><div class="legend-dot" style="background:#c084fc;"></div>✈️ Flight (Purple)</div>
           <div class="legend-item"><div class="legend-dot" style="background:#ec4899;"></div>⭐ Airport Hub</div>
         </div>
 
@@ -762,6 +866,7 @@
     </div>
   </div>
 
-  <script src="game.js?v=3.2"></script>
+  <script src="us-map-data.js?v=1"></script>
+  <script src="game.js?v=4.2"></script>
 </body>
 </html>
