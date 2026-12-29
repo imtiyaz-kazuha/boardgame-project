@@ -1384,6 +1384,25 @@ function computeRacingLine(trackSamples, ds) {
   }
 }
 
+// The track samples start at the beginning of the main straight (sample 0). Find the end of
+// that straight and put the start/finish line there, so the grid can sit on the straight
+// behind the line. Returns the sample index of the line (0 = keep the old line).
+function findStartLineIndex(samples) {
+  let bestStart = 0, bestLen = 0, runStart = -1;
+  const limit = Math.min(samples.length, 400);
+  for (let i = 0; i < limit; i++) {
+    if (Math.abs(samples[i].curvature) < 0.10) {
+      if (runStart < 0) runStart = i;
+      if (i - runStart + 1 > bestLen) { bestLen = i - runStart + 1; bestStart = runStart; }
+    } else {
+      runStart = -1;
+    }
+  }
+  if (bestLen < 40) return 0;
+  // Leave a small run to the first corner and room behind the line for the grid.
+  return Math.max(0, bestStart + bestLen - 1 - 12);
+}
+
 function loadCircuit(circuitKey) {
   currentCircuitKey = circuitKey;
   const spec = CIRCUITS[circuitKey];
@@ -1456,6 +1475,28 @@ function loadCircuit(circuitKey) {
   }
 
   computeRacingLine(trackSamples, metersPerSample);
+
+  // Move the start/finish line to the end of the main straight and rotate the sample ring
+  // so that the line is sample 0. Everything after this point (track meshes, gantry, grid,
+  // lap counting, race position) uses the new line.
+  const lineShift = findStartLineIndex(trackSamples);
+  if (lineShift > 0) {
+    const rotated = trackSamples.slice(lineShift).concat(trackSamples.slice(0, lineShift));
+    for (let i = 0; i < TRACK_SAMPLES; i++) {
+      rotated[i].i = i;
+      rotated[i].t = i / TRACK_SAMPLES;
+      trackSamples[i] = rotated[i];
+    }
+    // DRS zones are track fractions from the old sample 0: shift them with the line.
+    if (!spec._drsZonesBase) spec._drsZonesBase = spec.drsZones;
+    const shift = lineShift / TRACK_SAMPLES;
+    const wrapT = (v) => ((v - shift) % 1 + 1) % 1;
+    spec.drsZones = spec._drsZonesBase.map(z => {
+      const out = Object.assign({}, z, { start: wrapT(z.start), end: wrapT(z.end) });
+      if (typeof z.detect === 'number') out.detect = wrapT(z.detect);
+      return out;
+    });
+  }
 
   const asphaltPos = [], asphaltIdx = [];
   const kerbPos = [], kerbCol = [], kerbIdx = [];
@@ -2153,6 +2194,23 @@ let sessionPhase = 'race'; // 'quali' or 'race'
 let qualiRemainingSec = 120; // 2 minutes shootout
 let qualiResults = [];
 
+// Starting grid: slot 0 (pole) sits just behind the start/finish line (sample 0) and each
+// later slot is further back, so the whole grid lines up on the main straight.
+const GRID_FIRST_BACK = 4;   // samples behind the line for the pole slot
+const GRID_SLOT_GAP = 10;    // samples between grid slots
+function gridSlot(rank) {
+  return {
+    idx: ((TRACK_SAMPLES - GRID_FIRST_BACK - rank * GRID_SLOT_GAP) % TRACK_SAMPLES + TRACK_SAMPLES) % TRACK_SAMPLES,
+    lane: ((rank % 2 === 0) ? -1 : 1) * 2.8
+  };
+}
+
+// Race progress within the lap. Cars on the grid are behind the line, so they count as -1
+// until they cross the line for the first time.
+function raceProgressT(r) {
+  return (r.progressT || 0) - (r.crossedStart ? 0 : 1);
+}
+
 function spawnAiGrid(count, customGridOrder = null) {
   aiCars.forEach(ai => scene.remove(ai.visual.root));
   aiCars = [];
@@ -2160,14 +2218,15 @@ function spawnAiGrid(count, customGridOrder = null) {
   for (let i = 0; i < count; i++) {
     const visual = createGT3CarModel(AI_COLORS[i % AI_COLORS.length]);
     // Grid slot determination: custom grid order if from quali, else staggered
-    let slotRank = i + 1; // 1 = P2, 2 = P3, etc.
+    let slotRank = i + 1; // player takes slot 0 (pole) in a plain race; 1 = P2, 2 = P3, etc.
     if (customGridOrder) {
       const foundIdx = customGridOrder.findIndex(c => c.isAi && c.id === (i + 1));
       if (foundIdx !== -1) slotRank = foundIdx;
     }
-    const startIdx = (24 + slotRank * 16) % TRACK_SAMPLES;
+    const slot = gridSlot(slotRank);
+    const startIdx = slot.idx;
     const s = trackSamples[startIdx];
-    const lanePref = ((slotRank % 2 === 0) ? -1 : 1) * 2.8;
+    const lanePref = slot.lane;
     const spawnPos = s.pt.clone().addScaledVector(s.right, lanePref);
 
     aiCars.push({
@@ -2190,6 +2249,7 @@ function spawnAiGrid(count, customGridOrder = null) {
       lanePref,
       laps: 1,
       progressT: s.t,
+      crossedStart: false,
       passedHalfway: false,
       lastTrackIdx: startIdx,
       paceFactor: (0.98 + (i / Math.max(1, count)) * 0.08) * aiSkillMultiplier,
@@ -2256,7 +2316,7 @@ function stepAiPhysics(dt) {
     const s = near.sample;
     r._near = near;
     r._lat = (r.x - s.pt.x) * s.right.x + (r.z - s.pt.z) * s.right.z;
-    r._score = (r.laps || 1) + (r.progressT || 0);
+    r._score = (r.laps || 1) + raceProgressT(r);
     r._speed = Math.hypot(r.vx, r.vz);
   });
 
@@ -2265,7 +2325,8 @@ function stepAiPhysics(dt) {
     ai.progressT = nearest.sample.t;
 
     if (nearest.index > 500 && nearest.index < 620) ai.passedHalfway = true;
-    if (ai.passedHalfway && ai.lastTrackIdx > 920 && nearest.index < 80) {
+    const aiCrossedLine = ai.lastTrackIdx > 920 && nearest.index < 80;
+    if (aiCrossedLine && ai.passedHalfway) {
       const aiLapTime = performance.now() - (ai.lapStartTime || performance.now());
       if (!ai.bestLapMs || aiLapTime < ai.bestLapMs) {
         ai.bestLapMs = aiLapTime;
@@ -2273,7 +2334,11 @@ function stepAiPhysics(dt) {
       ai.lapStartTime = performance.now();
       ai.laps += 1;
       ai.passedHalfway = false;
+    } else if (aiCrossedLine && sessionPhase === 'quali') {
+      // Qualifying: timed laps start at the line, not on the grid.
+      ai.lapStartTime = performance.now();
     }
+    if (aiCrossedLine) ai.crossedStart = true;
     ai.lastTrackIdx = nearest.index;
 
     const latOff = ai._lat;
@@ -2597,7 +2662,7 @@ const car = {
   wingCrumple: 0,
   tires: [{ temp: 82, slip: 0 }, { temp: 82, slip: 0 }, { temp: 84, slip: 0 }, { temp: 84, slip: 0 }],
   laps: 1, progressT: 0, lapStartTime: performance.now(),
-  bestLapMs: null, lastLapMs: null, passedHalfway: false, lastTrackIdx: 0
+  bestLapMs: null, lastLapMs: null, passedHalfway: false, crossedStart: false, lastTrackIdx: 0
 };
 
 // --- MULTI-TOUCH ERGONOMIC INPUT SYSTEM (SUPPORTS MULTIPLE SIMULTANEOUS TOUCHES) ---
@@ -2964,11 +3029,10 @@ function startChampionshipRaceFromQuali() {
   const playerRank = qualiResults.findIndex(e => e.isPlayer);
   const playerSlot = playerRank !== -1 ? playerRank : 0;
   
-  // Starting grid slot spacing (16 samples per slot)
-  const playerStartIdx = (24 + playerSlot * 16) % TRACK_SAMPLES;
-  const s = trackSamples[playerStartIdx];
-  const playerLane = ((playerSlot % 2 === 0) ? -1 : 1) * 2.8;
-  const playerPos = s.pt.clone().addScaledVector(s.right, playerLane);
+  // Qualifying rank 0 (pole) takes grid slot 0, just behind the line.
+  const slot = gridSlot(playerSlot);
+  const s = trackSamples[slot.idx];
+  const playerPos = s.pt.clone().addScaledVector(s.right, slot.lane);
 
   car.x = playerPos.x;
   car.y = s.pt.y;
@@ -2978,6 +3042,9 @@ function startChampionshipRaceFromQuali() {
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100;
   car.lapStartTime = performance.now();
   car.passedHalfway = false;
+  car.crossedStart = false;
+  car.lastTrackIdx = slot.idx;
+  car.progressT = s.t;
   repairAndResetDamage();
 
   spawnAiGrid(aiCars.length, qualiResults);
@@ -3003,9 +3070,9 @@ function triggerChequeredFlag() {
   const tmil = Math.floor(totalMs % 1000);
   const totalStr = `${String(tm).padStart(2, '0')}:${String(ts).padStart(2, '0')}.${String(tmil).padStart(3, '0')}`;
 
-  const pScore = car.laps + car.progressT;
+  const pScore = car.laps + raceProgressT(car);
   let finalPos = 1;
-  aiCars.forEach(ai => { if ((ai.laps + ai.progressT) > pScore) finalPos++; });
+  aiCars.forEach(ai => { if ((ai.laps + raceProgressT(ai)) > pScore) finalPos++; });
 
   const modal = document.getElementById('chequeredModal');
   const title = document.getElementById('finishTitle');
@@ -3266,7 +3333,8 @@ function stepPlayerPhysics(dt) {
   }
 
   if (nearest.index > 500 && nearest.index < 620) car.passedHalfway = true;
-  if (car.passedHalfway && car.lastTrackIdx > 920 && nearest.index < 80) {
+  const playerCrossedLine = car.lastTrackIdx > 920 && nearest.index < 80;
+  if (playerCrossedLine && car.passedHalfway) {
     const lapTime = performance.now() - car.lapStartTime;
     car.lastLapMs = lapTime;
     if (!car.bestLapMs || lapTime < car.bestLapMs) car.bestLapMs = lapTime;
@@ -3279,7 +3347,11 @@ function stepPlayerPhysics(dt) {
     } else {
       document.getElementById('lapCountDisplay').textContent = `${car.laps} / ${targetRaceLaps}`;
     }
+  } else if (playerCrossedLine && sessionPhase === 'quali') {
+    // Qualifying: timed laps start at the line, not on the grid.
+    car.lapStartTime = performance.now();
   }
+  if (playerCrossedLine) car.crossedStart = true;
   car.lastTrackIdx = nearest.index;
 
   const slipMagF = Math.min(1, Math.abs(slipAngleF) * 2.8 + (car.brake * 0.35));
@@ -3493,9 +3565,9 @@ function updateVisualsAndHUD(dt) {
     if (el) el.textContent = `${String(bm).padStart(2, '0')}:${String(bs).padStart(2, '0')}.${String(bmil).padStart(3, '0')}`;
   }
 
-  const pScore = car.laps + car.progressT;
+  const pScore = car.laps + raceProgressT(car);
   let pos = 1;
-  aiCars.forEach(ai => { if ((ai.laps + ai.progressT) > pScore) pos++; });
+  aiCars.forEach(ai => { if ((ai.laps + raceProgressT(ai)) > pScore) pos++; });
   document.getElementById('racePosDisplay').textContent = `P${pos}/${aiCars.length + 1}`;
 
   // --- LIVE INTERVAL TIMING TOWER UPDATE ---
@@ -3532,11 +3604,11 @@ function updateLeaderboardTimingTower() {
   if (!rowsEl || !towerEl) return;
 
   const allRacers = [
-    { isPlayer: true, name: 'YOU', score: car.laps + car.progressT, color: '#f59e0b', bestLapMs: car.bestLapMs, tire: car.compound },
+    { isPlayer: true, name: 'YOU', score: car.laps + raceProgressT(car), color: '#f59e0b', bestLapMs: car.bestLapMs, tire: car.compound },
     ...aiCars.map(ai => ({
       isAi: true,
       name: ai.name,
-      score: ai.laps + ai.progressT,
+      score: ai.laps + raceProgressT(ai),
       color: '#' + ((ai.visual && ai.visual.paintMat) ? ai.visual.paintMat.color.getHexString() : '38bdf8'),
       bestLapMs: ai.bestLapMs,
       tire: 'soft'
@@ -3780,13 +3852,19 @@ function cycleCamera() {
 }
 
 function resetCarToStart() {
-  const s = trackSamples[10];
-  car.x = s.pt.x; car.y = s.pt.y; car.z = s.pt.z;
+  // Player takes grid slot 0 (pole) behind the start/finish line.
+  const slot = gridSlot(0);
+  const s = trackSamples[slot.idx];
+  const pos = s.pt.clone().addScaledVector(s.right, slot.lane);
+  car.x = pos.x; car.y = s.pt.y; car.z = pos.z;
   car.yaw = Math.atan2(s.tan.x, s.tan.z);
   car.vx = 0; car.vz = 0; car.yawRate = 0;
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100; car.drsGapSec = null;
   car.lapStartTime = performance.now();
   car.passedHalfway = false;
+  car.crossedStart = false;
+  car.lastTrackIdx = slot.idx;
+  car.progressT = s.t;
   document.getElementById('lapCountDisplay').textContent = `1 / ${targetRaceLaps}`;
   repairAndResetDamage();
 }
