@@ -209,30 +209,30 @@ function detectHardwareProfile() {
 
 function applyGraphicsTier(tier) {
   currentGraphicsTier = tier;
-  let effective = (tier === 'auto') ? activeEffectiveTier : tier;
+  const effective = (tier === 'auto') ? activeEffectiveTier : tier;
 
   if (effective === 'low') {
     renderer.setPixelRatio(0.75); // Lower pixel fill rate for weak phones
-    renderer.antialias = false;
-    renderer.shadowMap.enabled = false;
-    if (typeof sunLight !== 'undefined') sunLight.castShadow = false;
-    scene.fog.density = 0.00035;
-    if (environmentPropsGroup) environmentPropsGroup.visible = false; // Hide 160 scenery meshes to preserve 60FPS on weak phones
+    configureShadowQuality(false);
+    currentFogMultiplier = 0.6;
+    if (environmentPropsGroup) environmentPropsGroup.visible = false; // Hide scenery to preserve 60FPS on weak phones
+    setAtmosphereBudgets(0, 0);
   } else if (effective === 'medium') {
     renderer.setPixelRatio(1.0);
-    renderer.shadowMap.enabled = false;
-    if (typeof sunLight !== 'undefined') sunLight.castShadow = false;
-    scene.fog.density = 0.00055;
+    configureShadowQuality(true, 1024, 72);
+    currentFogMultiplier = 0.9;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
+    setAtmosphereBudgets(18, 8);
   } else if (effective === 'ultra') {
     const dpr = Math.min(window.devicePixelRatio || 1.0, 1.5);
     renderer.setPixelRatio(dpr);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    if (typeof sunLight !== 'undefined') sunLight.castShadow = true;
-    scene.fog.density = 0.00065;
+    configureShadowQuality(true, 2048, 100);
+    currentFogMultiplier = 1.0;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
+    setAtmosphereBudgets(34, 16);
   }
+
+  if (scene.fog) scene.fog.density = themeFogDensity * currentFogMultiplier;
 
   const quickBtn = document.getElementById('graphicsQuickBtn');
   if (quickBtn) quickBtn.textContent = `GFX · ${effective.toUpperCase()}`;
@@ -276,6 +276,7 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(1.0);
 renderer.shadowMap.enabled = false;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 if (THREE.ACESFilmicToneMapping !== undefined) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
@@ -287,29 +288,38 @@ if (THREE.LinearEncoding !== undefined) {
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x131e33, 0.0005);
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2800);
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 3400);
 
 const hemiLight = new THREE.HemisphereLight(0xffedd5, 0x1e293b, 1.15);
 scene.add(hemiLight);
 
+// Direction toward the sun. The shadow map follows the player car with a tight frustum.
+const SUN_OFFSET = new THREE.Vector3(-450, 320, 600).normalize();
+const SUN_DISTANCE = 420;
 const sunLight = new THREE.DirectionalLight(0xfffaed, 1.55);
-sunLight.position.set(-450, 320, 600);
+sunLight.position.copy(SUN_OFFSET).multiplyScalar(SUN_DISTANCE);
+sunLight.castShadow = false;
 if (sunLight.shadow && sunLight.shadow.mapSize) {
   sunLight.shadow.mapSize.width = 1024;
   sunLight.shadow.mapSize.height = 1024;
-  sunLight.shadow.camera.near = 50;
-  sunLight.shadow.camera.far = 1600;
-  const d = 420;
+  sunLight.shadow.bias = -0.0008;
+  sunLight.shadow.normalBias = 0.08;
+  sunLight.shadow.camera.near = 20;
+  sunLight.shadow.camera.far = SUN_DISTANCE * 2.4;
+  const d = 72;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
+  sunLight.shadow.camera.updateProjectionMatrix();
 }
 scene.add(sunLight);
+scene.add(sunLight.target);
 
 // Procedural Sky/Horizon CubeTexture for Glossy Metallic Car Clearcoat Reflections
 let proceduralEnvMap = null;
 function getProceduralEnvMap() {
+  if (hdriEnvMap) return hdriEnvMap;
   if (proceduralEnvMap) return proceduralEnvMap;
   const makeFace = (topC, botC, horizonBand) => {
     const c = document.createElement('canvas');
@@ -337,9 +347,52 @@ let sunHaloMesh = null;
 let environmentPropsGroup = new THREE.Group();
 scene.add(environmentPropsGroup);
 
+let proceduralGrassTexture = null;
+function generateProceduralGrassTexture() {
+  if (proceduralGrassTexture) return proceduralGrassTexture;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#d6e0d0';
+  ctx.fillRect(0, 0, 256, 256);
+  // Soft light and dark turf patches, drawn with wrap-around so the tile repeats cleanly
+  for (let i = 0; i < 70; i++) {
+    const x = Math.random() * 256, y = Math.random() * 256, r = 14 + Math.random() * 44;
+    const dark = Math.random() > 0.5;
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = x + ox * 256, py = y + oy * 256;
+        if (px + r < 0 || px - r > 256 || py + r < 0 || py - r > 256) continue;
+        const g = ctx.createRadialGradient(px, py, 0, px, py, r);
+        g.addColorStop(0, dark ? 'rgba(110,132,104,0.30)' : 'rgba(240,246,232,0.24)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+      }
+    }
+  }
+  // Fine blade noise
+  const img = ctx.getImageData(0, 0, 256, 256);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (Math.random() - 0.5) * 30;
+    d[i] += n; d[i + 1] += n; d[i + 2] += n;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(190, 190);
+  if (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  }
+  proceduralGrassTexture = tex;
+  return tex;
+}
+
 let groundMesh = new THREE.Mesh(
   new THREE.PlaneGeometry(5400, 5400),
-  new THREE.MeshLambertMaterial({ color: 0x152c1e })
+  new THREE.MeshLambertMaterial({ map: generateProceduralGrassTexture(), color: 0x152c1e })
 );
 groundMesh.rotation.x = -Math.PI / 2;
 groundMesh.position.y = -0.25;
@@ -347,49 +400,56 @@ groundMesh.receiveShadow = true;
 scene.add(groundMesh);
 
 function updateCircuitAtmosphere(theme) {
-  while (environmentPropsGroup.children.length > 0) {
-    environmentPropsGroup.remove(environmentPropsGroup.children[0]);
-  }
+  clearEnvironmentGroup();
 
   let topSky = '#070b19', midSky = '#16264c', lowSky = '#3b426f', horizSky = '#f59e0b';
   let fogColor = 0x131e33, fogDensity = 0.00055;
-  let groundColor = 0x0f2416;
+  let groundColor = 0x244f2e;
   let hemiSky = 0xffedd5, hemiGround = 0x1e293b;
   let sunColor = 0xfffaed, sunIntensity = 1.25;
 
   if (theme === 'spa') {
     topSky = '#0b1622'; midSky = '#1e2e3d'; lowSky = '#334856'; horizSky = '#64748b';
     fogColor = 0x1e2e3d; fogDensity = 0.00085;
-    groundColor = 0x0b1f12;
+    groundColor = 0x1d4529;
     hemiSky = 0xdbeafe; hemiGround = 0x0f172a;
     sunColor = 0xfef08a; sunIntensity = 1.05;
   } else if (theme === 'monza') {
     topSky = '#0f172a'; midSky = '#1e3a5f'; lowSky = '#7c2d12'; horizSky = '#ea580c';
     fogColor = 0x2a1b18; fogDensity = 0.00045;
-    groundColor = 0x1f2710;
+    groundColor = 0x53521f;
     hemiSky = 0xfef3c7; hemiGround = 0x451a03;
     sunColor = 0xffedd5; sunIntensity = 1.35;
   } else if (theme === 'nurburgring') {
     topSky = '#0d131f'; midSky = '#192636'; lowSky = '#2e3d48'; horizSky = '#475569';
     fogColor = 0x1e293b; fogDensity = 0.00095;
-    groundColor = 0x0d1f14;
+    groundColor = 0x22452a;
     hemiSky = 0xe2e8f0; hemiGround = 0x1e293b;
     sunColor = 0xf8fafc; sunIntensity = 1.0;
   } else if (theme === 'silverstone') {
     topSky = '#0a1931'; midSky = '#183863'; lowSky = '#42688f'; horizSky = '#93c5fd';
     fogColor = 0x1e2e42; fogDensity = 0.0005;
-    groundColor = 0x0f2415;
+    groundColor = 0x2a5c34;
     hemiSky = 0xe0f2fe; hemiGround = 0x1e293b;
     sunColor = 0xffffff; sunIntensity = 1.3;
   }
 
   scene.fog.color.setHex(fogColor);
-  scene.fog.density = fogDensity;
+  themeFogDensity = fogDensity;
+  scene.fog.density = fogDensity * currentFogMultiplier;
   hemiLight.color.setHex(hemiSky);
   hemiLight.groundColor.setHex(hemiGround);
   sunLight.color.setHex(sunColor);
   sunLight.intensity = sunIntensity;
   groundMesh.material.color.setHex(groundColor);
+
+  // Per-circuit tint for the HDRI sky, clouds and mist
+  const look = THEME_LOOK[theme] || THEME_LOOK.solaris;
+  hdriSkyTint = look.skyTint;
+  if (hdriSkyMesh) hdriSkyMesh.material.color.setHex(hdriSkyTint);
+  for (let ci = 0; ci < cloudSprites.length; ci++) cloudSprites[ci].material.color.setHex(look.cloudTint);
+  for (let mi = 0; mi < mistSprites.length; mi++) mistSprites[mi].material.color.setHex(fogColor);
+  layoutMistBanks();
 
   const skyCanvas = document.createElement('canvas');
   skyCanvas.width = 1024; skyCanvas.height = 512;
@@ -447,6 +507,8 @@ function updateCircuitAtmosphere(theme) {
     new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
   );
   scene.add(skyDomeMesh);
+  skyDomeMesh.visible = !hdriSkyTexture; // HDRI sky replaces the painted dome once it loads
+  if (hdriSkyTexture) applyHDRIEnvironment();
 
   if (!sunDiscMesh) {
     sunDiscMesh = new THREE.Mesh(new THREE.CircleGeometry(95, 32), new THREE.MeshBasicMaterial({ color: 0xfef08a, fog: false }));
@@ -459,6 +521,8 @@ function updateCircuitAtmosphere(theme) {
     sunHaloMesh.lookAt(0, 0, 0);
     scene.add(sunHaloMesh);
   }
+  sunDiscMesh.visible = !hdriSkyTexture;
+  if (sunHaloMesh) sunHaloMesh.visible = !hdriSkyTexture;
 
   if (theme === 'solaris' || theme === 'suzuka') {
     const bldgCanvas = document.createElement('canvas');
@@ -503,44 +567,432 @@ function updateCircuitAtmosphere(theme) {
       mesh.position.set(cx, h / 2 - 2, cz);
       environmentPropsGroup.add(mesh);
     }
-  } else {
-    const trunkGeo = new THREE.CylinderGeometry(0.5, 0.9, 5, 6);
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x3e2723 });
-    const foliageGeo = new THREE.ConeGeometry(4.2, 11, 7);
-    const foliageColor = theme === 'monza' ? 0x854d0e : 0x14532d;
-    const foliageMat = new THREE.MeshLambertMaterial({ color: foliageColor });
+  }
+  // Trees are added after the circuit mesh is built (see buildTrackTrees in loadCircuit).
+}
 
-    for (let i = 0; i < 160; i++) {
-      const angle = (i / 160) * Math.PI * 2;
-      const radius = 320 + Math.random() * 750;
-      const tx = 180 + Math.cos(angle) * radius;
-      const tz = -60 + Math.sin(angle) * radius;
+// --- HDRI SKY, IMAGE REFLECTIONS, VOLUMETRIC CLOUDS, MIST & INSTANCED TREES ---
+// Sky: Poly Haven "Qwantani Sunset (Pure Sky)" (CC0), resized to a 2K JPG in assets/.
+const HDRI_SKY_URL = 'assets/sky_qwantani_sunset_2k.jpg';
+const HDRI_SKY_ROTATION_Y = -2.96; // Turn the HDRI sun to the same side as the directional light
+let hdriSkyTexture = null;
+let hdriEnvMap = null;
+let hdriSkyMesh = null;
+let hdriSkyTint = 0xffffff;
+let themeFogDensity = 0.00055;
+let currentFogMultiplier = 1.0;
 
-      if (trackSamples && trackSamples.length > 0) {
-        let tooClose = false;
-        for (let s = 0; s < trackSamples.length; s += 5) {
-          const p = trackSamples[s].pt;
-          if ((tx - p.x)**2 + (tz - p.z)**2 < 34 * 34) {
-            tooClose = true;
-            break;
-          }
-        }
-        if (tooClose) continue;
-      }
+const THEME_LOOK = {
+  solaris:     { skyTint: 0xfff0dc, cloudTint: 0xffe4c8 },
+  monza:       { skyTint: 0xffdcb4, cloudTint: 0xffd2a4 },
+  spa:         { skyTint: 0xd4e0ee, cloudTint: 0xdde7f2 },
+  silverstone: { skyTint: 0xf1f7ff, cloudTint: 0xffffff },
+  suzuka:      { skyTint: 0xfff1e0, cloudTint: 0xffedd8 },
+  nurburgring: { skyTint: 0xd6dee8, cloudTint: 0xe0e7ee }
+};
 
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.y = 2.5;
-      const fol = new THREE.Mesh(foliageGeo, foliageMat);
-      fol.position.y = 9.5;
-      tree.add(trunk, fol);
-
-      const scale = 0.8 + Math.random() * 0.9;
-      tree.scale.set(scale, scale, scale);
-      tree.position.set(tx, 0, tz);
-      environmentPropsGroup.add(tree);
+// Shadow map: enabled on medium and ultra, with a small frustum that follows the car.
+function configureShadowQuality(enabled, mapSize = 1024, halfExtent = 72) {
+  const toggled = renderer.shadowMap.enabled !== enabled;
+  renderer.shadowMap.enabled = enabled;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  sunLight.castShadow = enabled;
+  if (toggled) {
+    // Shaders must recompile so they pick up (or drop) the shadow map path
+    scene.traverse((obj) => {
+      if (!obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => { if (m) m.needsUpdate = true; });
+    });
+    renderer.shadowMap.needsUpdate = true;
+  }
+  if (!enabled) return;
+  const shadow = sunLight.shadow;
+  const size = mapSize || 1024;
+  if (shadow.mapSize.width !== size || shadow.mapSize.height !== size) {
+    shadow.mapSize.set(size, size);
+    if (shadow.map) {
+      shadow.map.dispose();
+      shadow.map = null;
     }
   }
+  const cam = shadow.camera;
+  cam.left = -halfExtent;
+  cam.right = halfExtent;
+  cam.top = halfExtent;
+  cam.bottom = -halfExtent;
+  cam.near = 20;
+  cam.far = SUN_DISTANCE * 2.4;
+  cam.updateProjectionMatrix();
+  renderer.shadowMap.needsUpdate = true;
+}
+
+function updateSunShadowFollow() {
+  if (!sunLight.castShadow) return;
+  const tx = Math.round(car.x), ty = Math.round(car.y || 0), tz = Math.round(car.z);
+  sunLight.target.position.set(tx, ty, tz);
+  sunLight.target.updateMatrixWorld();
+  sunLight.position.copy(sunLight.target.position).addScaledVector(SUN_OFFSET, SUN_DISTANCE);
+}
+
+function applyHDRIEnvironment() {
+  if (!hdriSkyTexture) return;
+  if (!hdriSkyMesh) {
+    hdriSkyMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(2300, 48, 32),
+      new THREE.MeshBasicMaterial({ map: hdriSkyTexture, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false })
+    );
+    hdriSkyMesh.rotation.y = HDRI_SKY_ROTATION_Y;
+    hdriSkyMesh.renderOrder = -1;
+    scene.add(hdriSkyMesh);
+  }
+  hdriSkyMesh.material.color.setHex(hdriSkyTint);
+  hdriSkyMesh.visible = true;
+  if (skyDomeMesh) skyDomeMesh.visible = false;
+  if (sunDiscMesh) sunDiscMesh.visible = false;
+  if (sunHaloMesh) sunHaloMesh.visible = false;
+
+  // Swap car paint and glass reflections from the procedural cube to the HDRI
+  if (hdriEnvMap) {
+    scene.traverse((obj) => {
+      if (!obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => {
+        if (m && m.envMap === proceduralEnvMap) {
+          m.envMap = hdriEnvMap;
+          // The photo sky is much brighter than the old cube, so lower the reflection strength
+          m.envMapIntensity = (m.envMapIntensity || 1) * 0.42;
+          m.needsUpdate = true;
+        }
+      });
+    });
+  }
+}
+
+function initHDRIEnvironment() {
+  const loader = new THREE.TextureLoader();
+  loader.load(HDRI_SKY_URL, (tex) => {
+    tex.encoding = THREE.LinearEncoding; // Tonemapped JPG is already display-referred
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    hdriSkyTexture = tex;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      pmrem.compileEquirectangularShader();
+      const rt = pmrem.fromEquirectangular(tex);
+      hdriEnvMap = rt.texture;
+      pmrem.dispose();
+    } catch (e) {
+      console.warn('HDRI reflections unavailable, using procedural env map', e);
+    }
+    applyHDRIEnvironment();
+  }, undefined, (err) => {
+    console.warn('HDRI sky failed to load, keeping procedural sky', err);
+  });
+}
+
+// --- Volumetric cloud layer and drifting low mist ---
+const cloudsGroup = new THREE.Group();
+const mistGroup = new THREE.Group();
+scene.add(cloudsGroup);
+scene.add(mistGroup);
+const cloudSprites = [];
+const mistSprites = [];
+const CLOUD_MAX = 36;
+const MIST_MAX = 16;
+
+function makeCloudTexture(seed) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const ctx = c.getContext('2d');
+  let s = seed * 9301 + 49297;
+  const rnd = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
+  const puffs = 30 + Math.floor(rnd() * 10);
+  for (let i = 0; i < puffs; i++) {
+    const px = 26 + rnd() * 204;
+    const edge = Math.abs(px - 128) / 128;
+    const maxH = 46 * (1 - edge * edge);
+    const py = 86 - rnd() * maxH;
+    const r = 16 + rnd() * 30 * (1 - edge * 0.6);
+    const g = ctx.createRadialGradient(px, py, r * 0.1, px, py, r);
+    const top = py < 58;
+    const lr = top ? 255 : 214;
+    const lg = top ? 255 : 220;
+    const lb = top ? 255 : 232;
+    g.addColorStop(0, `rgba(${lr},${lg},${lb},0.62)`);
+    g.addColorStop(0.55, `rgba(${lr - 18},${lg - 14},${lb - 10},0.30)`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Soften the flat cloud base into the sky
+  ctx.globalCompositeOperation = 'destination-out';
+  const fade = ctx.createLinearGradient(0, 74, 0, 128);
+  fade.addColorStop(0, 'rgba(0,0,0,0)');
+  fade.addColorStop(1, 'rgba(0,0,0,1)');
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 74, 256, 54);
+  ctx.globalCompositeOperation = 'source-over';
+  return new THREE.CanvasTexture(c);
+}
+
+function makeMistTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  for (let i = 0; i < 16; i++) {
+    const px = 24 + Math.random() * 80, py = 40 + Math.random() * 48;
+    const r = 20 + Math.random() * 28;
+    const g = ctx.createRadialGradient(px, py, 0, px, py, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.22)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  return new THREE.CanvasTexture(c);
+}
+
+function initCloudsAndFog() {
+  const cloudTextures = [makeCloudTexture(7), makeCloudTexture(23), makeCloudTexture(41)];
+  for (let i = 0; i < CLOUD_MAX; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: cloudTextures[i % cloudTextures.length],
+      transparent: true,
+      opacity: 0.55 + Math.random() * 0.3,
+      depthWrite: false,
+      fog: false,
+      color: 0xffffff
+    });
+    const sp = new THREE.Sprite(mat);
+    const ang = (i / CLOUD_MAX) * Math.PI * 2 + (Math.random() - 0.5) * 0.7;
+    const rad = 650 + Math.pow(Math.random(), 0.8) * 1300;
+    sp.position.set(Math.cos(ang) * rad, 200 + Math.random() * 520, Math.sin(ang) * rad);
+    const w = 520 + Math.random() * 820;
+    sp.scale.set(w, w * (0.34 + Math.random() * 0.16), 1);
+    sp.userData.wind = 0.5 + Math.random() * 0.9;
+    sp.visible = false;
+    cloudSprites.push(sp);
+    cloudsGroup.add(sp);
+  }
+  const mistTex = makeMistTexture();
+  for (let i = 0; i < MIST_MAX; i++) {
+    const mat = new THREE.SpriteMaterial({ map: mistTex, transparent: true, opacity: 0.1, depthWrite: false, fog: true, color: 0x8fa3b8 });
+    const sp = new THREE.Sprite(mat);
+    sp.visible = false;
+    mistSprites.push(sp);
+    mistGroup.add(sp);
+  }
+}
+
+function setAtmosphereBudgets(cloudBudget, mistBudget) {
+  for (let i = 0; i < cloudSprites.length; i++) cloudSprites[i].visible = i < cloudBudget;
+  for (let i = 0; i < mistSprites.length; i++) mistSprites[i].visible = i < mistBudget;
+}
+
+function layoutMistBanks() {
+  if (!trackSamples || trackSamples.length === 0) return;
+  for (let i = 0; i < mistSprites.length; i++) {
+    const s = trackSamples[60 + Math.floor(Math.random() * (TRACK_SAMPLES - 120))];
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const off = (s.wallOff || WALL_OFFSET) + 12 + Math.random() * 110;
+    const sp = mistSprites[i];
+    sp.position.set(s.pt.x + s.right.x * side * off, s.pt.y + 6 + Math.random() * 22, s.pt.z + s.right.z * side * off);
+    const w = 180 + Math.random() * 190;
+    sp.scale.set(w, w * (0.28 + Math.random() * 0.12), 1);
+    sp.userData.baseX = sp.position.x;
+    sp.userData.phase = Math.random() * Math.PI * 2;
+    sp.userData.speed = 0.05 + Math.random() * 0.08;
+    sp.userData.baseOpacity = 0.1 + Math.random() * 0.1;
+    sp.material.opacity = sp.userData.baseOpacity;
+  }
+}
+
+function updateAtmosphereMotion(dt) {
+  for (let i = 0; i < cloudSprites.length; i++) {
+    const sp = cloudSprites[i];
+    if (!sp.visible) continue;
+    sp.position.x += sp.userData.wind * dt;
+    if (sp.position.x > 2100) sp.position.x -= 4200;
+  }
+  for (let i = 0; i < mistSprites.length; i++) {
+    const sp = mistSprites[i];
+    if (!sp.visible) continue;
+    sp.userData.phase += dt * sp.userData.speed;
+    sp.position.x = sp.userData.baseX + Math.sin(sp.userData.phase) * 14;
+  }
+}
+
+// --- Instanced trees: one detailed tree geometry, reused many times ---
+const treeGeometryCache = {};
+
+function clearEnvironmentGroup() {
+  while (environmentPropsGroup.children.length > 0) {
+    const child = environmentPropsGroup.children[0];
+    environmentPropsGroup.remove(child);
+    child.traverse((o) => {
+      if (o.geometry && Object.values(treeGeometryCache).indexOf(o.geometry) === -1) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        });
+      }
+    });
+  }
+}
+
+function mergePartGeometries(parts) {
+  const positions = [], normals = [], uvs = [];
+  parts.forEach((part) => {
+    const g = part.geo.index ? part.geo.toNonIndexed() : part.geo.clone();
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(part.x || 0, part.y || 0, part.z || 0),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(part.rx || 0, part.ry || 0, part.rz || 0)),
+      new THREE.Vector3(part.sx || 1, part.sy || 1, part.sz || 1)
+    );
+    g.applyMatrix4(m);
+    const p = g.attributes.position.array;
+    const n = g.attributes.normal.array;
+    const u = g.attributes.uv ? g.attributes.uv.array : null;
+    for (let i = 0; i < p.length; i++) positions.push(p[i]);
+    for (let i = 0; i < n.length; i++) normals.push(n[i]);
+    if (u) for (let i = 0; i < u.length; i++) uvs.push(u[i]);
+    g.dispose();
+  });
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  if (uvs.length) out.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return out;
+}
+
+function getTreeGeometries() {
+  if (treeGeometryCache.built) return treeGeometryCache;
+  treeGeometryCache.coniferTrunk = mergePartGeometries([
+    { geo: new THREE.CylinderGeometry(0.26, 0.66, 5.6, 7), y: 2.8 }
+  ]);
+  treeGeometryCache.coniferFoliage = mergePartGeometries([
+    { geo: new THREE.ConeGeometry(3.1, 5.4, 10), y: 5.6 },
+    { geo: new THREE.ConeGeometry(2.55, 5.1, 10), y: 8.6 },
+    { geo: new THREE.ConeGeometry(1.95, 4.6, 9), y: 11.4 },
+    { geo: new THREE.ConeGeometry(1.25, 4.0, 8), y: 14.0 }
+  ]);
+  treeGeometryCache.broadleafTrunk = mergePartGeometries([
+    { geo: new THREE.CylinderGeometry(0.30, 0.62, 5.6, 8), y: 2.8 },
+    { geo: new THREE.CylinderGeometry(0.14, 0.26, 3.4, 6), x: 0.95, y: 6.0, rz: -0.62 },
+    { geo: new THREE.CylinderGeometry(0.13, 0.24, 3.0, 6), x: -0.9, y: 5.6, rz: 0.68 },
+    { geo: new THREE.CylinderGeometry(0.11, 0.2, 2.6, 6), z: 0.85, y: 6.3, rx: 0.6 }
+  ]);
+  const blob = (r) => new THREE.IcosahedronGeometry(r, 1);
+  treeGeometryCache.broadleafFoliage = mergePartGeometries([
+    { geo: blob(2.9), y: 8.4 },
+    { geo: blob(2.3), x: 2.1, y: 7.4, z: 0.5 },
+    { geo: blob(2.2), x: -2.2, y: 7.2, z: -0.4 },
+    { geo: blob(2.1), x: 0.3, y: 7.3, z: 2.0 },
+    { geo: blob(2.0), x: -0.4, y: 7.6, z: -2.0 },
+    { geo: blob(1.9), x: 0.2, y: 10.4, z: 0.1 },
+    { geo: blob(1.6), x: 1.5, y: 9.6, z: -1.2 },
+    { geo: blob(1.5), x: -1.4, y: 9.7, z: 1.2 }
+  ]);
+  treeGeometryCache.built = true;
+  return treeGeometryCache;
+}
+
+function addInstancedTrees(placements, leafColor) {
+  if (!placements.length) return;
+  const geos = getTreeGeometries();
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5b4130 });
+  const coniferMat = new THREE.MeshLambertMaterial({ color: 0x245430 });
+  const broadleafMat = new THREE.MeshLambertMaterial({ color: leafColor });
+  const dummy = new THREE.Object3D();
+  const tintColor = new THREE.Color();
+  ['conifer', 'broadleaf'].forEach((species) => {
+    const list = placements.filter((p) => p.species === species);
+    if (!list.length) return;
+    const trunkMesh = new THREE.InstancedMesh(geos[species + 'Trunk'], trunkMat, list.length);
+    const leafMesh = new THREE.InstancedMesh(geos[species + 'Foliage'], species === 'conifer' ? coniferMat : broadleafMat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.rotY, 0);
+      dummy.scale.set(p.scale, p.scale * p.stretch, p.scale);
+      dummy.updateMatrix();
+      trunkMesh.setMatrixAt(i, dummy.matrix);
+      leafMesh.setMatrixAt(i, dummy.matrix);
+      const f = 0.8 + p.tint * 0.36;
+      tintColor.setRGB(f, f, f);
+      leafMesh.setColorAt(i, tintColor);
+    }
+    trunkMesh.instanceMatrix.needsUpdate = true;
+    leafMesh.instanceMatrix.needsUpdate = true;
+    if (leafMesh.instanceColor) leafMesh.instanceColor.needsUpdate = true;
+    trunkMesh.frustumCulled = false;
+    leafMesh.frustumCulled = false;
+    trunkMesh.castShadow = true;
+    leafMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    leafMesh.receiveShadow = true;
+    environmentPropsGroup.add(trunkMesh, leafMesh);
+  });
+}
+
+function isClearOfTrack(px, pz, margin) {
+  for (let j = 0; j < TRACK_SAMPLES; j += 4) {
+    const o = trackSamples[j];
+    const dx = px - o.pt.x, dz = pz - o.pt.z;
+    const min = (o.wallOff || WALL_OFFSET) + margin;
+    if (dx * dx + dz * dz < min * min) return false;
+  }
+  return true;
+}
+
+function buildTrackTrees(themeKey) {
+  if (!trackSamples || trackSamples.length === 0) return;
+  const placements = [];
+  const isCity = themeKey === 'solaris' || themeKey === 'suzuka';
+  const coniferChance = themeKey === 'monza' ? 0.12 : (themeKey === 'spa' || themeKey === 'nurburgring' || themeKey === 'silverstone') ? 0.68 : 0.3;
+  const leafColor = themeKey === 'monza' ? 0xb85a1e : themeKey === 'suzuka' ? 0x34763f : themeKey === 'spa' ? 0x27542f : themeKey === 'nurburgring' ? 0x244d2e : themeKey === 'silverstone' ? 0x326c36 : 0x2f6e3c;
+
+  const pushTree = (px, pz, scaleMin, scaleSpan) => {
+    placements.push({
+      species: Math.random() < coniferChance ? 'conifer' : 'broadleaf',
+      x: px, y: -0.2, z: pz,
+      scale: scaleMin + Math.random() * scaleSpan,
+      stretch: 0.92 + Math.random() * 0.22,
+      rotY: Math.random() * Math.PI * 2,
+      tint: Math.random()
+    });
+  };
+
+  // Tree line along both sides of the circuit
+  const step = isCity ? 6 : 4;
+  for (let i = 0; i < TRACK_SAMPLES; i += step) {
+    const s = trackSamples[i];
+    for (let side = -1; side <= 1; side += 2) {
+      if (Math.random() < 0.1) continue;
+      const off = (s.wallOff || WALL_OFFSET) + 5.5 + Math.pow(Math.random(), 1.6) * 32;
+      const px = s.pt.x + s.right.x * side * off;
+      const pz = s.pt.z + s.right.z * side * off;
+      if (!isClearOfTrack(px, pz, 5)) continue;
+      pushTree(px, pz, isCity ? 0.75 : 0.85, isCity ? 0.65 : 0.85);
+    }
+  }
+
+  // Distant woodland for the parkland circuits
+  if (!isCity) {
+    for (let i = 0; i < 240; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 240 + Math.pow(Math.random(), 0.75) * 850;
+      const px = 180 + Math.cos(ang) * rad;
+      const pz = -60 + Math.sin(ang) * rad;
+      if (!isClearOfTrack(px, pz, 10)) continue;
+      pushTree(px, pz, 0.9, 1.0);
+    }
+  }
+
+  addInstancedTrees(placements, leafColor);
 }
 
 // --- PROCEDURAL ZERO-BANDWIDTH TEXTURE & SHADER GENERATORS ---
@@ -549,6 +1001,7 @@ let proceduralAsphaltBump = null;
 let proceduralWallTexture = null;
 let proceduralCarbonTexture = null;
 let proceduralTireTexture = null;
+// (proceduralGrassTexture is declared above groundMesh)
 
 function generateProceduralAsphaltTexture() {
   if (proceduralAsphaltTexture) return proceduralAsphaltTexture;
@@ -1177,6 +1630,8 @@ function loadCircuit(circuitKey) {
     drsSign.rotation.y = Math.atan2(s.tan.x, s.tan.z);
     circuitGroup.add(drsSign);
   });
+
+  buildTrackTrees(spec.theme || circuitKey);
 }
 
 // --- 4. 3D HIGH-FIDELITY SCULPTED GT3 CAR FACTORY ---
@@ -1188,12 +1643,13 @@ function createGT3CarModel(hexColor) {
   const carbonTex = generateProceduralCarbonTexture();
   const envMap = getProceduralEnvMap();
 
+  const envScale = hdriEnvMap ? 0.42 : 1.0; // Photo sky is brighter than the old procedural cube
   const paintMat = new THREE.MeshStandardMaterial({
     color: hexColor,
     metalness: 0.78,
     roughness: 0.14,
     envMap: envMap,
-    envMapIntensity: 1.35
+    envMapIntensity: 1.35 * envScale
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x0b1526,
@@ -1203,7 +1659,7 @@ function createGT3CarModel(hexColor) {
     transparent: true,
     opacity: 0.90,
     envMap: envMap,
-    envMapIntensity: 1.6
+    envMapIntensity: 1.6 * envScale
   });
   const carbonMat = new THREE.MeshStandardMaterial({
     map: carbonTex,
@@ -1211,7 +1667,7 @@ function createGT3CarModel(hexColor) {
     metalness: 0.45,
     roughness: 0.32,
     envMap: envMap,
-    envMapIntensity: 0.7
+    envMapIntensity: 0.7 * envScale
   });
   const grillMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.9 });
   const headLightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -1420,7 +1876,7 @@ function createGT3CarModel(hexColor) {
     metalness: 0.90,
     roughness: 0.20,
     envMap: envMap,
-    envMapIntensity: 1.4
+    envMapIntensity: 1.4 * envScale
   });
   const spokeGeo = new THREE.BoxGeometry(0.365, 0.42, 0.045);
   const hubMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.3 });
@@ -3312,6 +3768,8 @@ window.addEventListener('resize', () => {
 
 // Start Simulation & Detect Hardware Tier
 detectHardwareProfile();
+initCloudsAndFog();
+initHDRIEnvironment();
 applyGraphicsTier('auto');
 loadCircuit('solaris');
 resetCarToStart();
@@ -3324,6 +3782,7 @@ function animate(now) {
   lastTime = now;
 
   evaluateAdaptivePerformance(dt);
+  updateAtmosphereMotion(dt);
 
   if (!isMenuOpen && !isRaceFinished) {
     if (sessionPhase === 'quali') {
@@ -3371,6 +3830,7 @@ function animate(now) {
   updateSmokePuffs(dt);
   updateSparkParticles(dt);
   updateVisualsAndHUD(dt);
+  updateSunShadowFollow();
   renderer.render(scene, camera);
 }
 requestAnimationFrame(animate);
