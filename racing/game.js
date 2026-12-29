@@ -1169,6 +1169,221 @@ scene.add(circuitGroup);
 let racingLineMesh = null;
 let showRacingLine = false;
 
+// Speed profile for one AI driver: the racing-line corner limit scaled to the driver's
+// pace, then a backward pass that adds the full-braking distance of every corner.
+// The result is the highest speed the car may carry at each sample and still make the
+// next corner, so the car brakes as late as its grip allows and never on a flat-out part.
+// Full-brake deceleration of an AI car (soft tyres, wing 8) at speed v, in m/s^2.
+// It includes downforce-boosted brake force, aero drag and rolling resistance.
+function aiBrakeDecel(v) {
+  const wing = 8;
+  const df = 0.5 * 1.225 * (1.85 + wing * 0.32) * v * v;
+  const dfScale = 1.0 + Math.min(0.85, df / 9500);
+  return (22000 * Math.min(1.45, dfScale) + 0.5 * 1.225 * (0.68 + wing * 0.04) * v * v + 20 * v) / 1250;
+}
+
+function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
+  const n = trackSamples.length;
+  const prof = new Float32Array(n);
+  const brakeDecel = aiBrakeDecel;
+  for (let i = 0; i < n; i++) {
+    prof[i] = Math.max(5, Math.min(150, trackSamples[i].lineVRef * speedScale));
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = n - 1; i >= 0; i--) {
+      const dsi = trackSamples[i].lineSpacing || metersPerSample;
+      const vNext = prof[(i + 1) % n];
+      let v0 = Math.sqrt(vNext * vNext + 2 * brakeDecel(vNext) * dsi);
+      for (let it = 0; it < 2; it++) {
+        v0 = Math.sqrt(vNext * vNext + 2 * brakeDecel(0.5 * (v0 + vNext)) * dsi);
+      }
+      if (v0 < prof[i]) prof[i] = Math.min(150, v0);
+    }
+  }
+  return prof;
+}
+
+// Steady-state inverse of the car model: steering angle that holds curvature kappa at speed v.
+// Front and rear lateral forces needed for the turn are known from the yaw and lateral balance,
+// then inverted through the tyre curve (same force model as stepCarDynamics).
+function steerForCurvature(kappa, speedMs, gripMult, wingLevel) {
+  const v = Math.max(6, speedMs);
+  const m = 1250, cgF = 1.34, cgR = 1.41, wb = 2.75;
+  const r = kappa * v;
+  const downGrip = 1.0 + Math.min(0.85, 0.5 * 1.225 * (1.85 + wingLevel * 0.32) * v * v / 9500);
+  const g = gripMult * downGrip;
+  const fMaxF = 17500 * g, fMaxR = 18500 * 1.1 * g;
+  const fF = (m * v * r * cgR + r * 2600) / wb;
+  const fR = (m * v * r * cgF - r * 2600) / wb;
+  const slipOf = (f, fMax, k) => {
+    const u = Math.min(0.985, Math.abs(f) / fMax);
+    return -Math.sign(f) * Math.tan(Math.asin(u) / 1.3) / k;
+  };
+  const sF = slipOf(fF, fMaxF, 9.5);
+  const sR = slipOf(fR, fMaxR, 9.8);
+  const vLat = v * Math.tan(sR) + cgR * r;
+  return Math.atan((vLat + cgF * r) / v) - sF;
+}
+
+// --- Precomputed minimum-curvature racing line inside the track corridor ---
+// A projected conjugate-gradient search minimises the bending energy of the line
+// (sum of squared heading changes). The line enters every corner from the outside
+// edge and clips the inside edge at the apex, using the full width of the track.
+function computeRacingLine(trackSamples, ds) {
+  const n = trackSamples.length;
+  const px = new Float64Array(n), pz = new Float64Array(n);
+  const rx = new Float64Array(n), rz = new Float64Array(n);
+  const lim = new Float64Array(n);
+  const halfW = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = trackSamples[i];
+    px[i] = s.pt.x; pz[i] = s.pt.z;
+    rx[i] = s.right.x; rz[i] = s.right.z;
+    halfW[i] = s.halfW || 10.4;
+    lim[i] = Math.max(1.5, halfW[i] - 1.15); // keep the car body on the asphalt
+  }
+  const wrap = (k) => { k = k % n; return k < 0 ? k + n : k; };
+  const X = new Float64Array(n), Z = new Float64Array(n);
+  const TH = new Float64Array(n), GR = new Float64Array(n);
+  const setLine = (off) => {
+    for (let i = 0; i < n; i++) { X[i] = px[i] + rx[i] * off[i]; Z[i] = pz[i] + rz[i] * off[i]; }
+  };
+  const energy = (off) => {
+    setLine(off);
+    let F = 0;
+    for (let j = 0; j < n; j++) {
+      const a = wrap(j - 3), b = j, c = wrap(j + 3);
+      const ax = X[b] - X[a], az = Z[b] - Z[a], bx = X[c] - X[b], bz = Z[c] - Z[b];
+      const th = Math.atan2(ax * bz - az * bx, ax * bx + az * bz);
+      TH[j] = th;
+      F += th * th;
+    }
+    return F;
+  };
+  const gradient = (off) => {
+    energy(off);
+    GR.fill(0);
+    for (let j = 0; j < n; j++) {
+      const a = wrap(j - 3), b = j, c = wrap(j + 3);
+      const ax = X[b] - X[a], az = Z[b] - Z[a], bx = X[c] - X[b], bz = Z[c] - Z[b];
+      const cr = ax * bz - az * bx, dt = ax * bx + az * bz;
+      const den = dt * dt + cr * cr;
+      if (den < 1e-12) continue;
+      const dax = (dt * bz - cr * bx) / den, daz = -(dt * bx + cr * bz) / den;
+      const dbx = -(dt * az + cr * ax) / den, dbz = (dt * ax - cr * az) / den;
+      const w = 2 * TH[j];
+      GR[a] += w * (-(dax * rx[a] + daz * rz[a]));
+      GR[b] += w * ((dax - dbx) * rx[b] + (daz - dbz) * rz[b]);
+      GR[c] += w * (dbx * rx[c] + dbz * rz[c]);
+    }
+    return GR;
+  };
+
+  const off = new Float64Array(n), d = new Float64Array(n), gPrev = new Float64Array(n);
+  const cand = new Float64Array(n), best = new Float64Array(n);
+  let F = energy(off);
+  let g = Float64Array.from(gradient(off));
+  let gg = 0;
+  for (let i = 0; i < n; i++) { gg += g[i] * g[i]; d[i] = -g[i]; }
+  let step = 0.25, isSteepest = true;
+  const tryStep = (sv) => {
+    for (let i = 0; i < n; i++) {
+      let v = off[i] + sv * d[i];
+      if (v > lim[i]) v = lim[i]; else if (v < -lim[i]) v = -lim[i];
+      cand[i] = v;
+    }
+    return energy(cand);
+  };
+  const CG_ITERS = 400;
+  for (let it = 0; it < CG_ITERS; it++) {
+    let ok = false, Fn = F, sv = step * 2.0;
+    for (let ls = 0; ls < 16; ls++) {
+      const Fc = tryStep(sv);
+      if (Fc < F - 1e-16) {
+        Fn = Fc; best.set(cand); ok = true;
+        let s2 = sv * 2.0;
+        for (let ex = 0; ex < 3; ex++) {
+          const F2 = tryStep(s2);
+          if (F2 < Fn) { Fn = F2; best.set(cand); sv = s2; s2 *= 2.0; } else break;
+        }
+        break;
+      }
+      sv *= 0.35;
+    }
+    if (!ok) {
+      if (!isSteepest) {
+        for (let i = 0; i < n; i++) d[i] = -g[i];
+        isSteepest = true; step = Math.max(1e-5, step * 0.05);
+        continue;
+      }
+      break;
+    }
+    off.set(best); F = Fn; step = sv;
+    gPrev.set(g);
+    g = Float64Array.from(gradient(off));
+    let ggNew = 0, gdot = 0;
+    for (let i = 0; i < n; i++) { ggNew += g[i] * g[i]; gdot += g[i] * gPrev[i]; }
+    if (ggNew < 1e-24) break;
+    const beta = Math.max(0, (ggNew - gdot) / gg);
+    let gd = 0;
+    for (let i = 0; i < n; i++) { d[i] = -g[i] + beta * d[i]; gd += g[i] * d[i]; }
+    if (gd >= 0 || beta === 0) { for (let i = 0; i < n; i++) d[i] = -g[i]; isSteepest = true; }
+    else isSteepest = false;
+    gg = ggNew;
+  }
+  // Light smoothing removes sample-level jitter from the optimised line
+  for (let pass = 0; pass < 2; pass++) {
+    const cp = Float64Array.from(off);
+    for (let i = 0; i < n; i++) {
+      const v = (cp[wrap(i - 1)] + 2 * cp[i] + cp[wrap(i + 1)]) / 4;
+      off[i] = Math.min(lim[i], Math.max(-lim[i], v));
+    }
+  }
+  setLine(off);
+
+  // Line curvature (signed, same sign convention as trackSamples[].curvature:
+  // positive = corner turns toward -right) and reference corner speed
+  const AI_REF_AERO_AREA = 1.85 + 8 * 0.32;
+  const AI_REF_COMPOUND = 1.08;
+  const AI_V_CAP = 150;
+  const K3 = new Float64Array(n), K1 = new Float64Array(n);
+  for (let j = 0; j < n; j++) {
+    const a = wrap(j - 3), b = j, c = wrap(j + 3);
+    let ax = X[b] - X[a], az = Z[b] - Z[a], bx = X[c] - X[b], bz = Z[c] - Z[b];
+    K3[j] = -Math.atan2(ax * bz - az * bx, ax * bx + az * bz) / (3 * ds);
+    const a1 = wrap(j - 1), c1 = wrap(j + 1);
+    ax = X[b] - X[a1]; az = Z[b] - Z[a1]; bx = X[c1] - X[b]; bz = Z[c1] - Z[b];
+    K1[j] = -Math.atan2(ax * bz - az * bx, ax * bx + az * bz) / ds;
+  }
+  for (let i = 0; i < n; i++) {
+    const s = trackSamples[i];
+    const a1 = wrap(i - 1), c1 = wrap(i + 1);
+    s.raceOffset = off[i];
+    s.lineYaw = Math.atan2(X[c1] - X[a1], Z[c1] - Z[a1]);
+    const kSigned = K3[i];
+    const kLine = Math.max(Math.abs(K3[i]), Math.abs(K1[i]) * 0.9);
+    s.lineKappa = kLine;
+    s.lineKappaSigned = kSigned;
+    if (kLine > 1e-5) {
+      let vC = 60;
+      for (let it = 0; it < 4; it++) {
+        const df = 0.5 * 1.225 * AI_REF_AERO_AREA * vC * vC;
+        const gripScale = (1.0 + Math.min(0.85, df / 9500)) * AI_REF_COMPOUND;
+        vC = Math.sqrt(LAT_GRIP_ACCEL_BASE * gripScale / kLine);
+      }
+      s.lineVRef = Math.min(vC, AI_V_CAP);
+    } else {
+      s.lineVRef = AI_V_CAP;
+    }
+  }
+  // Spacing of the racing-line points: the line is shorter than the centre line through a
+  // corner, so the AI speed profile must use the distance the car really travels on the line.
+  for (let i = 0; i < n; i++) {
+    const j = wrap(i + 1);
+    trackSamples[i].lineSpacing = Math.hypot(X[j] - X[i], Z[j] - Z[i]);
+  }
+}
+
 function loadCircuit(circuitKey) {
   currentCircuitKey = circuitKey;
   const spec = CIRCUITS[circuitKey];
@@ -1240,107 +1455,7 @@ function loadCircuit(circuitKey) {
     s.kappa = Math.abs(s.curvature) / (12 * metersPerSample);
   }
 
-  // ----- Precomputed minimum-curvature racing line inside the track corridor -----
-  // Offsets are optimised with projected gradient descent to minimise the sum of
-  // squared line curvature. The line uses the outside on entry/exit and cuts to the
-  // inside apex (clipped to the kerb edge).
-  const lineOff = new Float32Array(TRACK_SAMPLES);
-  const lineLim = new Float32Array(TRACK_SAMPLES);
-  for (let i = 0; i < TRACK_SAMPLES; i++) {
-    lineLim[i] = Math.max(1.5, trackSamples[i].halfW + 0.1);
-  }
-  const wrapIdx = (k) => ((k % TRACK_SAMPLES) + TRACK_SAMPLES) % TRACK_SAMPLES;
-  const lineOffAt = (k, oi, ov) => { const j = wrapIdx(k); return (j === oi) ? ov : lineOff[j]; };
-  const linePX = (k, oi, ov) => { const s = trackSamples[wrapIdx(k)]; return s.pt.x + s.right.x * lineOffAt(k, oi, ov); };
-  const linePZ = (k, oi, ov) => { const s = trackSamples[wrapIdx(k)]; return s.pt.z + s.right.z * lineOffAt(k, oi, ov); };
-  const lineCurvAt = (j, oi, ov) => {
-    j = wrapIdx(j);
-    const x0 = linePX(j - 3, oi, ov), z0 = linePZ(j - 3, oi, ov);
-    const x1 = linePX(j, oi, ov), z1 = linePZ(j, oi, ov);
-    const x2 = linePX(j + 3, oi, ov), z2 = linePZ(j + 3, oi, ov);
-    const ax = x1 - x0, az = z1 - z0, bx = x2 - x1, bz = z2 - z1;
-    const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz);
-    if (la < 1e-6 || lb < 1e-6) return 0;
-    const cross = (ax * bz - az * bx) / (la * lb);
-    const dot = (ax * bx + az * bz) / (la * lb);
-    return Math.abs(Math.atan2(cross, dot)) / (3 * metersPerSample);
-  };
-  const lineEnergy = () => {
-    let e = 0;
-    for (let i = 0; i < TRACK_SAMPLES; i++) { const k = lineCurvAt(i, -1, 0); e += k * k; }
-    return e;
-  };
-  let lineE = lineEnergy();
-  const lineGrad = new Float32Array(TRACK_SAMPLES);
-  const linePrev = new Float32Array(TRACK_SAMPLES);
-  const lineEps = 0.02;
-  const lineSteps = [0.5, 0.25, 0.12, 0.06, 0.03, 0.015];
-  for (let iter = 0; iter < 360; iter++) {
-    let gmax = 0;
-    for (let i = 0; i < TRACK_SAMPLES; i++) {
-      const old = lineOff[i];
-      let ep = 0, em = 0;
-      lineOff[i] = old + lineEps;
-      for (let jj = -3; jj <= 3; jj += 3) { const kk = lineCurvAt(i + jj, -1, 0); ep += kk * kk; }
-      lineOff[i] = old - lineEps;
-      for (let jj = -3; jj <= 3; jj += 3) { const kk = lineCurvAt(i + jj, -1, 0); em += kk * kk; }
-      lineOff[i] = old;
-      lineGrad[i] = (ep - em) / (2 * lineEps);
-      if (Math.abs(lineGrad[i]) > gmax) gmax = Math.abs(lineGrad[i]);
-    }
-    if (gmax < 1e-12) break;
-    linePrev.set(lineOff);
-    let accepted = false;
-    for (let si = 0; si < lineSteps.length; si++) {
-      const step = lineSteps[si];
-      for (let i = 0; i < TRACK_SAMPLES; i++) {
-        lineOff[i] = THREE.MathUtils.clamp(linePrev[i] - step * lineGrad[i] / gmax, -lineLim[i], lineLim[i]);
-      }
-      const en = lineEnergy();
-      if (en < lineE - 1e-12) { lineE = en; accepted = true; break; }
-      lineOff.set(linePrev);
-    }
-    if (!accepted) break;
-  }
-  // Light smoothing removes sample-level jitter from the optimised line
-  for (let pass = 0; pass < 2; pass++) {
-    const cp = Float32Array.from(lineOff);
-    for (let i = 0; i < TRACK_SAMPLES; i++) {
-      const v = (cp[wrapIdx(i - 1)] + 2 * cp[i] + cp[wrapIdx(i + 1)]) / 4;
-      lineOff[i] = THREE.MathUtils.clamp(v, -lineLim[i], lineLim[i]);
-    }
-  }
-
-  // Racing line curvature and reference corner speed (full physical grip, soft compound).
-  // Use the larger of the smoothed curve curvature and the short-scale (adjacent sample)
-  // curvature, so sharp transitions in S-bends do not get an over-optimistic speed target.
-  const AI_REF_AERO_AREA = 1.85 + 8 * 0.32;
-  const AI_REF_COMPOUND = 1.08;
-  for (let i = 0; i < TRACK_SAMPLES; i++) {
-    const s = trackSamples[i];
-    s.raceOffset = lineOff[i];
-    const kLong = lineCurvAt(i, -1, 0);
-    const a = trackSamples[wrapIdx(i - 1)], b = s, c = trackSamples[wrapIdx(i + 1)];
-    const p0x = a.pt.x + a.right.x * lineOff[wrapIdx(i - 1)], p0z = a.pt.z + a.right.z * lineOff[wrapIdx(i - 1)];
-    const p1x = b.pt.x + b.right.x * lineOff[i], p1z = b.pt.z + b.right.z * lineOff[i];
-    const p2x = c.pt.x + c.right.x * lineOff[wrapIdx(i + 1)], p2z = c.pt.z + c.right.z * lineOff[wrapIdx(i + 1)];
-    const sAx = p1x - p0x, sAz = p1z - p0z, sBx = p2x - p1x, sBz = p2z - p1z;
-    const sLa = Math.hypot(sAx, sAz) || 1, sLb = Math.hypot(sBx, sBz) || 1;
-    const kShort = Math.abs(Math.atan2((sAx * sBz - sAz * sBx) / (sLa * sLb), (sAx * sBx + sAz * sBz) / (sLa * sLb))) / metersPerSample;
-    const kappaLine = Math.max(kLong, kShort * 0.92);
-    s.lineKappa = kappaLine;
-    if (kappaLine > 1e-5) {
-      let vC = 60;
-      for (let it = 0; it < 4; it++) {
-        const df = 0.5 * 1.225 * AI_REF_AERO_AREA * vC * vC;
-        const gripScale = (1.0 + Math.min(0.85, df / 9500)) * AI_REF_COMPOUND;
-        vC = Math.sqrt(LAT_GRIP_ACCEL_BASE * gripScale / kappaLine);
-      }
-      s.lineVRef = vC;
-    } else {
-      s.lineVRef = 500;
-    }
-  }
+  computeRacingLine(trackSamples, metersPerSample);
 
   const asphaltPos = [], asphaltIdx = [];
   const kerbPos = [], kerbCol = [], kerbIdx = [];
@@ -2087,6 +2202,11 @@ function spawnAiGrid(count, customGridOrder = null) {
       bestLapMs: null,
       lapStartTime: performance.now()
     });
+    const ai = aiCars[aiCars.length - 1];
+    const pace = 0.98 + (i / Math.max(1, count)) * 0.08;
+    const commit = THREE.MathUtils.clamp(0.66 + (pace * aiSkillMultiplier - 0.88) * 0.77, 0.62, 0.82);
+    ai.commit = commit;
+    ai.vProf = buildAiSpeedProfile(trackSamples, totalTrackLength / TRACK_SAMPLES, Math.sqrt(commit * AI_TUNE.cornerGrip));
   }
 }
 
@@ -2222,7 +2342,7 @@ function stepAiPhysics(dt) {
     }
     // Divebomb: late brake down the inside into the corner
     // Fraction of physical grip the AI driver uses. Scales with difficulty and grid pace.
-    const commit = THREE.MathUtils.clamp(0.66 + (ai.paceFactor - 0.88) * 0.77, 0.62, 0.82);
+    const commit = ai.commit || THREE.MathUtils.clamp(0.66 + (ai.paceFactor - 0.88) * 0.77, 0.62, 0.82);
     if (ahead && aheadGapM < 16 && (aheadGapM / Math.max(speedMs, 15)) < 0.75 &&
         cornerAhead && cornerDist > 14 && cornerDist < 80 &&
         ai.attackCar === ahead && ai.attackSide === cornerInside &&
@@ -2244,86 +2364,89 @@ function stepAiPhysics(dt) {
     }
     if (ai.defendTimer <= 0) ai.defendCar = null;
 
-    // ---------- Target lateral line ----------
-    const lookDist = THREE.MathUtils.clamp(10 + speedMs * 0.55, 14, 58);
-    const targetIdx = (nearest.index + Math.max(4, Math.round(lookDist / ds))) % TRACK_SAMPLES;
-    const targetS = trackSamples[targetIdx];
-    // Follow the racing line. Near any corner the line takes priority over the lane offset.
+    // ---------- Target lateral position: racing line plus a small tactical offset ----------
+    // Fraction of the reference (soft-tyre, full grip) speed this driver commits to.
+    const gripFraction = THREE.MathUtils.clamp(commit * AI_TUNE.cornerGrip, 0.35, 1.0);
+    const speedScale = Math.sqrt(gripFraction);
     const cornerBlend = THREE.MathUtils.clamp(cornerKappa * 220, 0, 1);
-    const laneBase = THREE.MathUtils.clamp(ai.lanePref * 0.45, -(targetS.halfW - 1.6), targetS.halfW - 1.6);
-    let desiredLat = targetS.raceOffset + laneBase * (1 - cornerBlend);
 
+    // Tactical offset from the racing line (lane position, attack, defend). It is kept
+    // small in corners so the car still enters wide and hits the apex.
+    let wantOffset = ai.lanePref * 0.45 * (1 - cornerBlend);
     if (ai.attackCar === ahead && ahead) {
       const side = ai.attackSide || 1;
       const maxEdge = halfWNow - 1.05;
       let attackLat = aheadLat + side * (diving ? 2.4 : 2.9);
       attackLat = THREE.MathUtils.clamp(attackLat, -maxEdge, maxEdge);
-      // Keep the move close to the racing line in corners, so the car still makes the apex
-      const maxDev = THREE.MathUtils.lerp(4.6, 2.4, cornerBlend);
-      attackLat = THREE.MathUtils.clamp(attackLat, targetS.raceOffset - maxDev, targetS.raceOffset + maxDev);
       const blend = THREE.MathUtils.clamp((34 - aheadGapM) / 16, 0, 1);
-      desiredLat = THREE.MathUtils.lerp(desiredLat, attackLat, blend);
+      wantOffset = THREE.MathUtils.lerp(wantOffset, attackLat - nearest.sample.raceOffset, blend);
     } else if (ai.defendTimer > 0 && cornerAhead) {
-      const maxEdge = halfWNow - 1.1;
-      const defendLat = THREE.MathUtils.clamp(targetS.raceOffset + ai.defendSide * 2.9, -maxEdge, maxEdge);
-      desiredLat = THREE.MathUtils.lerp(desiredLat, defendLat, 0.75);
+      wantOffset = THREE.MathUtils.lerp(wantOffset, ai.defendSide * 2.9, 0.75);
     }
+    const maxTactOff = THREE.MathUtils.lerp(2.8, 0.9, cornerBlend);
+    wantOffset = THREE.MathUtils.clamp(wantOffset, -maxTactOff, maxTactOff);
+    ai.tactOffset = THREE.MathUtils.lerp(ai.tactOffset || 0, wantOffset, THREE.MathUtils.clamp(dt * 3.0, 0, 1));
 
     // Wheel-to-wheel: if a car is alongside, leave it a car width. Never steer into it.
-    let leftBlocked = false, rightBlocked = false;
+    let desiredLat = nearest.sample.raceOffset + ai.tactOffset;
     for (const o of alongside) {
       if (Math.abs(desiredLat - o.lat) < 2.6) {
         const away = Math.sign(desiredLat - o.lat) || (latOff >= o.lat ? 1 : -1);
-        if (away > 0) {
-          if (!rightBlocked) desiredLat = o.lat + 2.7;
-          rightBlocked = true;
-        } else {
-          if (!leftBlocked) desiredLat = o.lat - 2.7;
-          leftBlocked = true;
-        }
+        desiredLat = o.lat + away * 2.7;
       }
     }
     desiredLat = THREE.MathUtils.clamp(desiredLat, -(halfWNow - 1.0), halfWNow - 1.0);
-    ai.targetLat = THREE.MathUtils.lerp(ai.targetLat, desiredLat, THREE.MathUtils.clamp(dt * 4.0, 0, 1));
+    ai.targetLat = desiredLat;
 
-    // ---------- Speed profile: corner limit from the shared physics ----------
-    const aeroArea = 1.85 + ai.wingLevel * 0.32;
-    const decelBase = diving ? AI_TUNE.diveBrakeDecel : AI_TUNE.brakeDecel;
-    const dfScaleNow = 1.0 + Math.min(0.85, 0.5 * 1.225 * aeroArea * speedMs * speedMs / 9500);
-    const brakeDecel = decelBase * Math.min(1.45, dfScaleNow);
+    // ---------- Steering: curvature control on the racing line ----------
+    // Feed-forward from the line's own curvature plus a PD correction on the lateral and
+    // heading error relative to the line. steerForCurvature() turns the commanded curvature
+    // into the steady-state steering angle of the car model.
+    const sNow = nearest.sample;
+    const eLat = latOff - (sNow.raceOffset + ai.tactOffset);
+    // Heading error uses the direction of travel (not the body yaw), so the cornering
+    // sideslip of the rear axle cannot hold the car off the line.
+    const travelYaw = speedMs > 4 ? Math.atan2(ai.vx, ai.vz) : ai.yaw;
+    const psiErr = Math.atan2(Math.sin(travelYaw - sNow.lineYaw), Math.cos(travelYaw - sNow.lineYaw));
+    const kpFollow = (AI_TUNE.steerOmega * AI_TUNE.steerOmega) / Math.max(400, speedMs * speedMs);
+    const kdFollow = (2 * AI_TUNE.steerZeta * AI_TUNE.steerOmega) / Math.max(20, speedMs);
+    const leadSamples = Math.max(1, Math.round((0.4 + speedMs * AI_TUNE.previewTime) / ds));
+    const kPath = trackSamples[(nearest.index + leadSamples) % TRACK_SAMPLES].lineKappaSigned;
+    const kappaCmd = kPath + kpFollow * eLat - kdFollow * psiErr;
+    const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1));
+    let targetSteer = steerForCurvature(kappaCmd, speedMs, (COMPOUND_GRIP[ai.compound] || 1.0), ai.wingLevel);
+    targetSteer = THREE.MathUtils.clamp(targetSteer, -maxSteerRad, maxSteerRad);
+    ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 13);
 
-    // Reference corner speed comes from the precomputed racing-line curvature,
-    // scaled by the fraction of physical grip this driver is willing to use.
-    const gripFraction = THREE.MathUtils.clamp(commit * AI_TUNE.cornerGrip, 0.35, 1.0);
-    const speedScale = Math.sqrt(gripFraction);
-    let allowedSpeedNow = 999;
-    const horizonM = Math.max(45, (speedMs * speedMs) / (2 * brakeDecel) + 35);
-    const speedScan = Math.min(TRACK_SAMPLES - 1, Math.round(horizonM / ds));
-    for (let k = 1; k <= speedScan; k++) {
-      const sK = trackSamples[(nearest.index + k) % TRACK_SAMPLES];
-      const vRef = sK.lineVRef || 500;
-      if (vRef > 400) continue;
-      const vCorner = vRef * speedScale;
-      const d = Math.max(0, k * ds - 1.5);
-      const vAllowed = Math.sqrt(vCorner * vCorner + 2 * brakeDecel * d);
-      if (vAllowed < allowedSpeedNow) allowedSpeedNow = vAllowed;
-    }
-
-    let wantThrottle = 1.0;
+    // ---------- Speed control: follow the precomputed speed profile ----------
+    // ai.vProf holds this driver's corner limit plus the full-braking envelope of every
+    // corner ahead. Brake only when the car is above that envelope.
     let wantBrake = 0.0;
-    const overSpeed = speedMs - allowedSpeedNow;
-    if (overSpeed > 0.15) {
-      // Progressive brake: hard when far over the limit, trail-braked down to the apex
-      wantBrake = THREE.MathUtils.clamp(overSpeed / 4.0, 0.2, 1.0);
-      wantThrottle = 0.0;
-    } else if (overSpeed > -1.2) {
-      // Trail brake into the corner while rolling on light throttle
-      wantBrake = THREE.MathUtils.clamp(((overSpeed + 1.2) / 1.35) * 0.24, 0, 0.24);
-      wantThrottle = 0.7;
+    let vAllow;
+    if (ai.vProf) {
+      const iA = nearest.index, iB = (iA + 1) % TRACK_SAMPLES;
+      const sA = trackSamples[iA];
+      const frac = THREE.MathUtils.clamp(((ai.x - sA.pt.x) * sA.tan.x + (ai.z - sA.pt.z) * sA.tan.z) / ds, 0, 1);
+      vAllow = ai.vProf[iA] + (ai.vProf[iB] - ai.vProf[iA]) * frac;
     } else {
-      // Early full throttle from mid corner
-      wantThrottle = 1.0;
+      const sA = nearest.sample;
+      const frac = THREE.MathUtils.clamp(((ai.x - sA.pt.x) * sA.tan.x + (ai.z - sA.pt.z) * sA.tan.z) / ds, 0, 1);
+      const sB = trackSamples[(nearest.index + 1) % TRACK_SAMPLES];
+      vAllow = (sA.lineVRef + (sB.lineVRef - sA.lineVRef) * frac) * speedScale;
     }
+    const overSpeed = speedMs - vAllow;
+    // Pedal = decel the profile asks for right now (envelope slope over this sample) + a
+    // correction on the overspeed
+    let profSlope = 0;
+    if (ai.vProf) {
+      const iA = nearest.index;
+      profSlope = (ai.vProf[iA] - ai.vProf[(iA + 1) % TRACK_SAMPLES]) / (trackSamples[iA].lineSpacing || ds);
+    }
+    const aNeed = profSlope * speedMs + 1.6 * overSpeed;
+    if (aNeed > 0.4) {
+      wantBrake = THREE.MathUtils.clamp(aNeed / aiBrakeDecel(speedMs), 0.12, 1.0);
+    }
+    let wantThrottle = wantBrake > 0.02 ? 0.0 : 1.0;
     // Recover after a hit or a big slide: ease off and let steering catch the car
     const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
     if (yawError && !diving) {
@@ -2332,25 +2455,6 @@ function stepAiPhysics(dt) {
     ai.throttle = THREE.MathUtils.lerp(ai.throttle, wantThrottle, dt * 14);
     ai.brake = THREE.MathUtils.lerp(ai.brake, wantBrake, dt * 16);
     ai.handbrake = false;
-
-    // ---------- Pure-pursuit steering (same steering lock as the player) ----------
-    const targetPtX = targetS.pt.x + targetS.right.x * ai.targetLat;
-    const targetPtZ = targetS.pt.z + targetS.right.z * ai.targetLat;
-    const dxT = targetPtX - ai.x;
-    const dzT = targetPtZ - ai.z;
-    const cosYaw = Math.cos(ai.yaw);
-    const sinYaw = Math.sin(ai.yaw);
-    const localX = dxT * cosYaw - dzT * sinYaw;
-    const localZ = dxT * sinYaw + dzT * cosYaw;
-    const alpha = Math.atan2(localX, Math.max(2.0, localZ));
-    const lookActual = Math.max(4.0, Math.hypot(dxT, dzT));
-    const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1));
-    const kappaPP = 2 * Math.sin(alpha) / lookActual;
-    const rDes = kappaPP * Math.max(speedMs, 8);
-    // Pure-pursuit feedforward plus yaw-rate damping (keeps the car from oscillating at the limit)
-    let targetSteer = Math.atan(ai.wheelbase * kappaPP) - 0.14 * (ai.yawRate - rDes);
-    targetSteer = THREE.MathUtils.clamp(targetSteer, -maxSteerRad, maxSteerRad);
-    ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 13);
 
     // ---------- DRS / ERS ----------
     let inDrsZone = false;
@@ -2944,7 +3048,7 @@ function triggerChequeredFlag() {
 const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
 const LAT_GRIP_ACCEL_BASE = (17500 + 18500 * 1.1) * 0.891 / 1250; // m/s^2 at grip multiplier 1.0
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 1.0, brakeDecel: 16.8, diveBrakeDecel: 13.0 };
+const AI_TUNE = { cornerGrip: 1.08, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
 
 function carGripState(c, speedMs) {
   const drsDownforceMultiplier = c.drsActive ? 0.65 : 1.0;
