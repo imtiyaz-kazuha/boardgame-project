@@ -1187,7 +1187,11 @@ function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
   const prof = new Float32Array(n);
   const brakeDecel = aiBrakeDecel;
   for (let i = 0; i < n; i++) {
-    prof[i] = Math.max(5, Math.min(150, trackSamples[i].lineVRef * speedScale));
+    const s = trackSamples[i];
+    let v = s.lineVRef * speedScale;
+    // Ease off a little at sausage kerbs so the car tracks the line and never touches them.
+    if (s.hasSausageL || s.hasSausageR) v *= 0.88;
+    prof[i] = Math.max(5, Math.min(150, v));
   }
   for (let pass = 0; pass < 3; pass++) {
     for (let i = n - 1; i >= 0; i--) {
@@ -1233,16 +1237,30 @@ function computeRacingLine(trackSamples, ds) {
   const n = trackSamples.length;
   const px = new Float64Array(n), pz = new Float64Array(n);
   const rx = new Float64Array(n), rz = new Float64Array(n);
-  const lim = new Float64Array(n);
+  const limP = new Float64Array(n), limN = new Float64Array(n);
   const halfW = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const s = trackSamples[i];
     px[i] = s.pt.x; pz[i] = s.pt.z;
     rx[i] = s.right.x; rz[i] = s.right.z;
     halfW[i] = s.halfW || 10.4;
-    lim[i] = Math.max(1.5, halfW[i] - 1.15); // keep the car body on the asphalt
+    const base = Math.max(1.5, halfW[i] - 1.15); // keep the car body on the asphalt
+    limP[i] = base; limN[i] = base;
   }
   const wrap = (k) => { k = k % n; return k < 0 ? k + n : k; };
+  // Leave room for sausage kerbs on the inside of tight corners: keep the line about 1.8 m
+  // farther from that edge, with a short smooth ramp on both sides of the kerb.
+  for (let i = 0; i < n; i++) {
+    const s = trackSamples[i];
+    if (!s.hasSausageL && !s.hasSausageR) continue;
+    for (let k = -5; k <= 5; k++) {
+      const j = wrap(i + k);
+      const extra = 1.8 * (1 - Math.abs(k) / 6);
+      const limit = Math.max(1.5, halfW[j] - 1.15 - extra);
+      if (s.hasSausageR) limP[j] = Math.min(limP[j], limit);
+      if (s.hasSausageL) limN[j] = Math.min(limN[j], limit);
+    }
+  }
   const X = new Float64Array(n), Z = new Float64Array(n);
   const TH = new Float64Array(n), GR = new Float64Array(n);
   const setLine = (off) => {
@@ -1289,7 +1307,7 @@ function computeRacingLine(trackSamples, ds) {
   const tryStep = (sv) => {
     for (let i = 0; i < n; i++) {
       let v = off[i] + sv * d[i];
-      if (v > lim[i]) v = lim[i]; else if (v < -lim[i]) v = -lim[i];
+      if (v > limP[i]) v = limP[i]; else if (v < -limN[i]) v = -limN[i];
       cand[i] = v;
     }
     return energy(cand);
@@ -1336,7 +1354,7 @@ function computeRacingLine(trackSamples, ds) {
     const cp = Float64Array.from(off);
     for (let i = 0; i < n; i++) {
       const v = (cp[wrap(i - 1)] + 2 * cp[i] + cp[wrap(i + 1)]) / 4;
-      off[i] = Math.min(lim[i], Math.max(-lim[i], v));
+      off[i] = Math.min(limP[i], Math.max(-limN[i], v));
     }
   }
   setLine(off);
@@ -1403,6 +1421,62 @@ function findStartLineIndex(samples) {
   return Math.max(0, bestStart + bestLen - 1 - 12);
 }
 
+// Mark kerbs, sand and sausage kerbs on the sample ring. Call this after the start-line
+// rotation so every flag matches its final sample index.
+// Sides: L = negative lateral offset, R = positive lateral offset (right of travel).
+// The inside of a corner is -sign(curvature). Sand sits on the inside of sharp corners. A
+// sausage kerb sits on the inside apex, on the back of the flat kerb, in front of the sand.
+function markKerbsAndSausages(samples) {
+  const N = samples.length;
+  const kerbActiveL = new Uint8Array(N);
+  const kerbActiveR = new Uint8Array(N);
+
+  for (let i = 0; i < N; i++) {
+    const c = samples[i].curvature;
+    if (Math.abs(c) > 0.16) {
+      if (c > 0) {
+        for (let w = -14; w <= 16; w++) kerbActiveR[(i + w + N) % N] = 1;
+        for (let w = -28; w <= 36; w++) kerbActiveL[(i + w + N) % N] = 1;
+      } else {
+        for (let w = -14; w <= 16; w++) kerbActiveL[(i + w + N) % N] = 1;
+        for (let w = -28; w <= 36; w++) kerbActiveR[(i + w + N) % N] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < N; i++) {
+    const s = samples[i];
+    s.hasKerbL = kerbActiveL[i] === 1;
+    s.hasKerbR = kerbActiveR[i] === 1;
+    const sharp = Math.abs(s.curvature) > 0.22;
+    s.hasSandL = sharp && s.curvature > 0;
+    s.hasSandR = sharp && s.curvature < 0;
+    s.hasSausageL = false;
+    s.hasSausageR = false;
+  }
+
+  // Sausage kerbs: one on the inside apex of each tight corner (|curvature| > 0.30).
+  // Each sausage is 3 samples long (about 7 to 11 m) and sits on the back of the flat kerb.
+  const SAUSAGE_CURV = 0.30;
+  const PEAK_WINDOW = 8;
+  for (let i = 0; i < N; i++) {
+    const c = Math.abs(samples[i].curvature);
+    if (c < SAUSAGE_CURV) continue;
+    let isPeak = true;
+    for (let w = -PEAK_WINDOW; w <= PEAK_WINDOW && isPeak; w++) {
+      if (w === 0) continue;
+      const o = Math.abs(samples[(i + w + N) % N].curvature);
+      if (o > c || (o === c && w < 0)) isPeak = false;
+    }
+    if (!isPeak) continue;
+    const sideRight = samples[i].curvature < 0; // inside is -sign(curvature)
+    for (let k = -1; k <= 1; k++) {
+      const s = samples[(i + k + N) % N];
+      if (sideRight) s.hasSausageR = true; else s.hasSausageL = true;
+    }
+  }
+}
+
 function loadCircuit(circuitKey) {
   currentCircuitKey = circuitKey;
   const spec = CIRCUITS[circuitKey];
@@ -1442,27 +1516,6 @@ function loadCircuit(circuitKey) {
     trackSamples[i].yCompression = (yPrev + yNext) * 0.5 - yCurr;
   }
 
-  const kerbActiveL = new Uint8Array(TRACK_SAMPLES);
-  const kerbActiveR = new Uint8Array(TRACK_SAMPLES);
-
-  for (let i = 0; i < TRACK_SAMPLES; i++) {
-    const c = trackSamples[i].curvature;
-    if (Math.abs(c) > 0.16) {
-      if (c > 0) {
-        for (let w = -14; w <= 16; w++) kerbActiveR[(i + w + TRACK_SAMPLES) % TRACK_SAMPLES] = 1;
-        for (let w = -28; w <= 36; w++) kerbActiveL[(i + w + TRACK_SAMPLES) % TRACK_SAMPLES] = 1;
-      } else {
-        for (let w = -14; w <= 16; w++) kerbActiveL[(i + w + TRACK_SAMPLES) % TRACK_SAMPLES] = 1;
-        for (let w = -28; w <= 36; w++) kerbActiveR[(i + w + TRACK_SAMPLES) % TRACK_SAMPLES] = 1;
-      }
-    }
-  }
-
-  for (let i = 0; i < TRACK_SAMPLES; i++) {
-    trackSamples[i].hasKerbL = kerbActiveL[i] === 1;
-    trackSamples[i].hasKerbR = kerbActiveR[i] === 1;
-  }
-
   totalTrackLength = trackCurve.getLength();
   const metersPerSample = totalTrackLength / TRACK_SAMPLES;
 
@@ -1498,8 +1551,38 @@ function loadCircuit(circuitKey) {
     });
   }
 
+  // Kerbs, sand and sausage kerbs follow the rotated sample ring.
+  markKerbsAndSausages(trackSamples);
+
   const asphaltPos = [], asphaltIdx = [];
   const kerbPos = [], kerbCol = [], kerbIdx = [];
+  const sausagePos = [], sausageCol = [], sausageIdx = [];
+  const SAUSAGE_H = 0.20;
+  // Build one strip of sausage kerb between two samples. Ramp ends are red and lower.
+  const pushSausageStrip = (a, b, side) => {
+    const base = sausagePos.length / 3;
+    const has = (idx) => side > 0 ? trackSamples[(idx + TRACK_SAMPLES) % TRACK_SAMPLES].hasSausageR
+                                  : trackSamples[(idx + TRACK_SAMPLES) % TRACK_SAMPLES].hasSausageL;
+    const aEnd = !has(a.i - 1);
+    const bEnd = !has(b.i + 1);
+    const lat = [-0.20, 0.08, 0.62, 0.90];
+    const put = (s, end) => {
+      const edge = (s.halfW || TRACK_HALF_WIDTH) + KERB_WIDTH;
+      const k = end ? 0.8 : 1;
+      for (let j = 0; j < 4; j++) {
+        const d = (edge + lat[j]) * side;
+        const y = s.pt.y + 0.015 + ((j === 0 || j === 3) ? 0 : SAUSAGE_H * k);
+        sausagePos.push(s.pt.x + s.right.x * d, y, s.pt.z + s.right.z * d);
+      }
+    };
+    put(a, aEnd);
+    put(b, bEnd);
+    const col = (aEnd || bEnd) ? [0.86, 0.12, 0.16] : [0.97, 0.74, 0.05];
+    for (let k = 0; k < 8; k++) sausageCol.push(col[0], col[1], col[2]);
+    for (let j = 0; j < 3; j++) {
+      sausageIdx.push(base + j, base + j + 1, base + 4 + j, base + j + 1, base + 5 + j, base + 4 + j);
+    }
+  };
   const runoffPos = [], runoffCol = [], runoffIdx = [];
   const wallPos = [], wallCol = [], wallIdx = [], wallUvs = [];
   const linePos = [], lineCol = [], lineIdx = [];
@@ -1522,9 +1605,8 @@ function loadCircuit(circuitKey) {
       roR.x, roR.y + 0.008, roR.z
     );
 
-    const isSharpTurn = Math.abs(s.curvature) > 0.22;
-    const roColorL = isSharpTurn && s.curvature > 0 ? [0.76, 0.64, 0.45] : [0.20, 0.22, 0.26];
-    const roColorR = isSharpTurn && s.curvature < 0 ? [0.76, 0.64, 0.45] : [0.20, 0.22, 0.26];
+    const roColorL = s.hasSandL ? [0.76, 0.64, 0.45] : [0.20, 0.22, 0.26];
+    const roColorR = s.hasSandR ? [0.76, 0.64, 0.45] : [0.20, 0.22, 0.26];
     runoffCol.push(roColorL[0], roColorL[1], roColorL[2], roColorL[0], roColorL[1], roColorL[2]);
     runoffCol.push(roColorR[0], roColorR[1], roColorR[2], roColorR[0], roColorR[1], roColorR[2]);
 
@@ -1570,7 +1652,7 @@ function loadCircuit(circuitKey) {
       const npL = nextS.pt.clone().addScaledVector(nextS.right, -nextS.halfW);
       const npR = nextS.pt.clone().addScaledVector(nextS.right,  nextS.halfW);
 
-      if (kerbActiveL[idx] && kerbActiveL[nextIdx]) {
+      if (s.hasKerbL && nextS.hasKerbL) {
         const baseK = kerbPos.length / 3;
         const saw0 = (i % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
         const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
@@ -1604,7 +1686,7 @@ function loadCircuit(circuitKey) {
         kerbIdx.push(baseK + 1, baseK + 2, baseK + 4, baseK + 2, baseK + 5, baseK + 4);
       }
 
-      if (kerbActiveR[idx] && kerbActiveR[nextIdx]) {
+      if (s.hasKerbR && nextS.hasKerbR) {
         const baseK = kerbPos.length / 3;
         const saw0 = (i % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
         const saw1 = ((i + 1) % 2 === 0) ? KERB_HEIGHT : KERB_HEIGHT * 0.35;
@@ -1637,6 +1719,9 @@ function loadCircuit(circuitKey) {
         kerbIdx.push(baseK, baseK + 1, baseK + 3, baseK + 1, baseK + 4, baseK + 3);
         kerbIdx.push(baseK + 1, baseK + 2, baseK + 4, baseK + 2, baseK + 5, baseK + 4);
       }
+
+      if (s.hasSausageL && nextS.hasSausageL) pushSausageStrip(s, nextS, -1);
+      if (s.hasSausageR && nextS.hasSausageR) pushSausageStrip(s, nextS, 1);
     }
   }
 
@@ -1691,6 +1776,20 @@ function loadCircuit(circuitKey) {
   kMesh.castShadow = true;
   kMesh.receiveShadow = true;
   circuitGroup.add(kMesh);
+
+  const sGeo = new THREE.BufferGeometry();
+  sGeo.setAttribute('position', new THREE.Float32BufferAttribute(sausagePos, 3));
+  sGeo.setAttribute('color', new THREE.Float32BufferAttribute(sausageCol, 3));
+  sGeo.setIndex(sausageIdx);
+  sGeo.computeVertexNormals();
+  const sMesh = new THREE.Mesh(sGeo, new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.5,
+    side: THREE.DoubleSide
+  }));
+  sMesh.castShadow = true;
+  sMesh.receiveShadow = true;
+  circuitGroup.add(sMesh);
 
   const wGeo = new THREE.BufferGeometry();
   wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
@@ -2260,7 +2359,8 @@ function spawnAiGrid(count, customGridOrder = null) {
       ersActive: false,
       ersCooldown: Math.random() * 2.0,
       bestLapMs: null,
-      lapStartTime: performance.now()
+      lapStartTime: performance.now(),
+      airY: 0, airVY: 0, surfaceGrip: 1.0, sausageCooldown: 0
     });
     const ai = aiCars[aiCars.length - 1];
     const pace = 0.98 + (i / Math.max(1, count)) * 0.08;
@@ -2345,6 +2445,19 @@ function stepAiPhysics(dt) {
     const speedMs = ai._speed;
     const halfWNow = nearest.sample.halfW || TRACK_HALF_WIDTH;
 
+    // Sausage kerb clearance: leave extra room on the inside near a sausage kerb so the
+    // AI driver never drives onto it.
+    let sausL = false, sausR = false;
+    for (let k = -1; k <= 2; k++) {
+      const sw = trackSamples[(nearest.index + k + TRACK_SAMPLES) % TRACK_SAMPLES];
+      if (sw.hasSausageL) sausL = true;
+      if (sw.hasSausageR) sausR = true;
+    }
+    const edgeL = halfWNow - (sausL ? 3.2 : 1.4);
+    const edgeR = halfWNow - (sausR ? 3.2 : 1.4);
+    const hardL = halfWNow - (sausL ? 3.1 : 1.0);
+    const hardR = halfWNow - (sausR ? 3.1 : 1.0);
+
     // ---------- Race awareness: cars ahead, behind, and alongside ----------
     let ahead = null, aheadGapM = Infinity, aheadLat = 0;
     let behind = null, behindGapM = Infinity, behindLat = 0;
@@ -2424,19 +2537,18 @@ function stepAiPhysics(dt) {
     let defending = false;
     let defendTargetLat = 0;
     if (behind && behindGapM < 40 && speedMs > 12) {
-      const edge = halfWNow - 1.4;
       const baseLat = nearest.sample.raceOffset;
       if (cornerAhead && cornerDist < 150) {
         // Cover the inside of the next corner: sit on the inside of the racing line, as far as
         // the edge of the track. The line only shifts a few metres, so the corner speed profile
         // of the racing line stays valid and the car stays on the track.
-        defendTargetLat = THREE.MathUtils.clamp(baseLat + cornerInside * 2.8, -edge, edge);
+        defendTargetLat = THREE.MathUtils.clamp(baseLat + cornerInside * 2.8, cornerInside > 0 ? -edgeL : -edgeR, cornerInside > 0 ? edgeR : edgeL);
         defending = true;
         ai.defendSide = cornerInside;
       } else if (behindGapM < 30 && Math.abs(behindLat - baseLat) > 1.0) {
         // Straight: move across to the side the attacker is using, up to 4 m off the line.
         defendTargetLat = THREE.MathUtils.clamp(behindLat, baseLat - 4.0, baseLat + 4.0);
-        defendTargetLat = THREE.MathUtils.clamp(defendTargetLat, -edge, edge);
+        defendTargetLat = THREE.MathUtils.clamp(defendTargetLat, -edgeL, edgeR);
         defending = true;
         ai.defendSide = Math.sign(behindLat - baseLat) || 1;
       } else if (behindGapM < 16) {
@@ -2460,7 +2572,7 @@ function stepAiPhysics(dt) {
     const attacking = ai.attackCar === ahead && ahead !== null;
     if (attacking) {
       const side = ai.attackSide || 1;
-      const maxEdge = halfWNow - 1.05;
+      const maxEdge = side > 0 ? hardR : hardL;
       let attackLat = aheadLat + side * (diving ? 2.4 : 2.9);
       attackLat = THREE.MathUtils.clamp(attackLat, -maxEdge, maxEdge);
       const blend = THREE.MathUtils.clamp((34 - aheadGapM) / 16, 0, 1);
@@ -2471,8 +2583,7 @@ function stepAiPhysics(dt) {
     }
     if (defending && !attacking) {
       // A defending car may use the full width of the track to shut the door.
-      const edge = halfWNow - 1.4;
-      wantOffset = THREE.MathUtils.clamp(wantOffset, -edge - nearest.sample.raceOffset, edge - nearest.sample.raceOffset);
+      wantOffset = THREE.MathUtils.clamp(wantOffset, -edgeL - nearest.sample.raceOffset, edgeR - nearest.sample.raceOffset);
     } else {
       const maxTactOff = THREE.MathUtils.lerp(2.8, 0.9, cornerBlend);
       wantOffset = THREE.MathUtils.clamp(wantOffset, -maxTactOff, maxTactOff);
@@ -2489,7 +2600,7 @@ function stepAiPhysics(dt) {
         desiredLat = o.lat + away * 2.7;
       }
     }
-    desiredLat = THREE.MathUtils.clamp(desiredLat, -(halfWNow - 1.0), halfWNow - 1.0);
+    desiredLat = THREE.MathUtils.clamp(desiredLat, -hardL, hardR);
     ai.targetLat = desiredLat;
     const steerOffset = desiredLat - nearest.sample.raceOffset;
 
@@ -2579,7 +2690,9 @@ function stepAiPhysics(dt) {
     }
 
     // ---------- Shared physics step (identical to player) ----------
+    ai.surfaceGrip = isOnSand(nearest.sample, latOff) ? SAND_GRIP : 1.0;
     stepCarDynamics(ai, dt);
+    updateAirborne(ai, dt);
 
     const wallCheck = findNearestTrackSample(ai.x, ai.z, ai.lastTrackIdx).sample;
     const wallRelX = ai.x - wallCheck.pt.x;
@@ -2593,9 +2706,13 @@ function stepAiPhysics(dt) {
     const offLimit = halfWall + KERB_WIDTH + 0.3;
     if (Math.abs(latWall) > offLimit && Math.abs(latWall) <= maxBarrier) {
       const gravelBrake = Math.min(1.0, (Math.abs(latWall) - (halfWall + KERB_WIDTH)) / 2.5);
-      ai.vx *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
-      ai.vz *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
+      const slowRate = ai.surfaceGrip < 1 ? 5.5 : 3.5;
+      ai.vx *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
+      ai.vz *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
     }
+
+    // Sausage kerb on the inside apex: launch the car into the air and spin it.
+    checkSausageKerb(ai, wallCheck, latWall, Math.hypot(ai.vx, ai.vz), dt, false);
 
     if (Math.abs(latWall) > maxBarrier) {
       const safe = wallCheck.pt.clone().addScaledVector(wallCheck.right, Math.sign(latWall) * (maxBarrier - 0.05));
@@ -2609,7 +2726,7 @@ function stepAiPhysics(dt) {
     }
 
     ai.wheelRot += ((ai.vx * Math.sin(ai.yaw) + ai.vz * Math.cos(ai.yaw)) / 0.35) * dt;
-    ai.visual.root.position.set(ai.x, wallCheck.pt.y, ai.z);
+    ai.visual.root.position.set(ai.x, wallCheck.pt.y + (ai.airY || 0), ai.z);
     ai.visual.root.rotation.y = ai.yaw;
     ai.visual.brakeLightMat.color.setHex(ai.brake > 0.05 ? 0xff1122 : 0x440000);
 
@@ -3069,6 +3186,7 @@ function startChampionshipRaceFromQuali() {
   car.z = playerPos.z;
   car.yaw = Math.atan2(s.tan.x, s.tan.z);
   car.vx = 0; car.vz = 0; car.yawRate = 0;
+  car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100;
   car.lapStartTime = performance.now();
   car.passedHalfway = false;
@@ -3147,6 +3265,95 @@ const LAT_GRIP_ACCEL_BASE = (17500 + 18500 * 1.1) * 0.891 / 1250; // m/s^2 at gr
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
 const AI_TUNE = { cornerGrip: 1.08, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
 
+// --- SURFACES, AIRBORNE MOTION AND SAUSAGE KERBS ---
+// Sand (inside of sharp corners, behind the kerb) removes most of the tyre grip.
+// A sausage kerb (raised kerb bump on the inside apex) launches the car into the air,
+// takes speed away and spins it toward the track.
+const SAND_GRIP = 0.36;
+const AIR_GRIP = 0.06;
+const SAUSAGE_HALF_CAR = 1.0; // car half width used for kerb contact
+
+function sausageEdges(halfW) {
+  const edge = halfW + KERB_WIDTH;
+  return { inner: edge - 0.20, outer: edge + 0.90 };
+}
+
+function isOnSand(sample, latOff) {
+  const side = latOff >= 0 ? 1 : -1;
+  const sand = side > 0 ? sample.hasSandR : sample.hasSandL;
+  if (!sand) return false;
+  const halfW = sample.halfW || TRACK_HALF_WIDTH;
+  const hasKerb = side > 0 ? sample.hasKerbR : sample.hasKerbL;
+  const edge = halfW + (hasKerb ? KERB_WIDTH - 0.10 : -0.15);
+  return Math.abs(latOff) > edge;
+}
+
+function onSausageKerb(sample, latOff) {
+  const side = latOff >= 0 ? 1 : -1;
+  const has = side > 0 ? sample.hasSausageR : sample.hasSausageL;
+  if (!has) return false;
+  const b = sausageEdges(sample.halfW || TRACK_HALF_WIDTH);
+  const d = Math.abs(latOff);
+  return d + SAUSAGE_HALF_CAR > b.inner && d - SAUSAGE_HALF_CAR < b.outer;
+}
+
+// Vertical motion of a car that a sausage kerb launched into the air.
+function updateAirborne(c, dt) {
+  if (!c.airY && !c.airVY) return;
+  c.airVY = (c.airVY || 0) - 22 * dt;
+  c.airY = (c.airY || 0) + c.airVY * dt;
+  if (c.airY <= 0) {
+    c.airY = 0;
+    if (c.airVY < -2.4) {
+      c.airVY = -c.airVY * 0.26; // short bounce on landing
+      c.vx *= 0.93;
+      c.vz *= 0.93;
+      c.yawRate += (Math.random() - 0.5) * 0.8;
+    } else {
+      c.airVY = 0;
+    }
+  }
+}
+
+function hitSausageKerb(c, sample, latOff, speedMs, isPlayer) {
+  const side = latOff >= 0 ? 1 : -1;
+  const sf = THREE.MathUtils.clamp(speedMs / 35, 0.3, 1.4);
+  // Launch: the car climbs the bump and leaves the ground.
+  c.airVY = Math.max(c.airVY || 0, (1.9 + 2.8 * sf) * (0.8 + Math.random() * 0.4));
+  // Speed loss and a push back toward the track.
+  const keep = 0.72 + Math.random() * 0.10;
+  c.vx *= keep;
+  c.vz *= keep;
+  const push = (1.8 + 2.2 * sf) * (0.7 + Math.random() * 0.6);
+  c.vx -= sample.right.x * side * push;
+  c.vz -= sample.right.z * side * push;
+  // The raised side lifts first, so the car yaws away from the kerb.
+  c.yawRate += side * (1.1 + 1.3 * Math.random()) * (0.6 + 0.5 * sf);
+  c.sausageCooldown = 0.9;
+  c.sausageHits = (c.sausageHits || 0) + 1;
+  const gy = sample.pt.y || 0;
+  if (isPlayer) {
+    c.damageHealth = Math.max(0, c.damageHealth - (5 + 6 * sf));
+    c.wingCrumple = Math.min(0.30, (c.wingCrumple || 0) + 0.05);
+    playCrashSound(0.35 + 0.25 * sf);
+    document.body.classList.remove('shake-impact');
+    void document.body.offsetWidth;
+    document.body.classList.add('shake-impact');
+    for (let s = 0; s < 3; s++) spawnFloorSparks(c.x, gy + 0.05, c.z, c.yaw, c.vx, c.vz, 5);
+    spawnDamageSmoke(c.x, gy + 0.3, c.z, false);
+  } else {
+    for (let s = 0; s < 2; s++) spawnFloorSparks(c.x, gy + 0.05, c.z, c.yaw, c.vx, c.vz, 4);
+  }
+}
+
+function checkSausageKerb(c, sample, latOff, speedMs, dt, isPlayer) {
+  c.sausageCooldown = Math.max(0, (c.sausageCooldown || 0) - dt);
+  if (c.sausageCooldown > 0) return;
+  if (speedMs < 4) return;
+  if (!onSausageKerb(sample, latOff)) return;
+  hitSausageKerb(c, sample, latOff, speedMs, isPlayer);
+}
+
 function carGripState(c, speedMs) {
   const drsDownforceMultiplier = c.drsActive ? 0.65 : 1.0;
   const aeroBase = (1.85 + c.wingLevel * 0.32) * drsDownforceMultiplier;
@@ -3167,20 +3374,26 @@ function stepCarDynamics(c, dt) {
 
   const grip = carGripState(c, speedMs);
   c.downforceN = grip.downforceN;
+  const airborne = (c.airY || 0) > 0.03;
+  const surfaceGrip = c.surfaceGrip === undefined ? 1.0 : c.surfaceGrip;
+  const onSandNow = surfaceGrip < 1;
+  const tireMult = grip.totalGripMult * surfaceGrip * (airborne ? AIR_GRIP : 1.0);
+  const driveMult = airborne ? 0 : (onSandNow ? 0.45 : 1.0);
+  const brakeMult = airborne ? 0 : (onSandNow ? 0.5 : 1.0);
 
   const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
   const dragForce = 0.5 * 1.225 * (0.68 + c.wingLevel * 0.04) * drsDragMultiplier * vLong * Math.abs(vLong);
   const drsMomentumPush = (c.drsActive && speedMs > 38 && c.throttle > 0.8) ? 1800 : 0;
   const ersPush = (c.ersActive && c.throttle > 0.1 && c.ersBattery > 0) ? 7600 : 0;
   const basePower = (c.engineAlive === false) ? 0 : (0.35 + 0.65 * ((c.damageHealth === undefined ? 100 : c.damageHealth) / 100));
-  const driveForce = (c.throttle * 12800 + drsMomentumPush + ersPush) * basePower;
-  const brakeForce = c.brake * 22000 * Math.min(1.45, grip.downforceGripScale);
+  const driveForce = (c.throttle * 12800 + drsMomentumPush + ersPush) * basePower * driveMult;
+  const brakeForce = c.brake * 22000 * Math.min(1.45, grip.downforceGripScale) * brakeMult;
 
   const denom = Math.max(Math.abs(vLong), 2.5);
   const slipAngleF = Math.atan2(vLat + c.cgFront * c.yawRate, denom) - c.steerAngle;
   const slipAngleR = Math.atan2(vLat - c.cgRear  * c.yawRate, denom);
-  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500 * grip.totalGripMult;
-  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * grip.totalGripMult * (c.handbrake ? 0.35 : 1.1);
+  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500 * tireMult;
+  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * tireMult * (c.handbrake ? 0.35 : 1.1);
 
   const brakeVecLong = speedMs > 0.3 ? -(vLong / speedMs) * brakeForce : 0;
   const brakeVecLat  = speedMs > 0.3 ? -(vLat  / speedMs) * brakeForce * 1.3 : 0;
@@ -3191,7 +3404,11 @@ function stepCarDynamics(c, dt) {
   const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
   const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 2600) / c.inertia;
   const speedBlend = THREE.MathUtils.clamp((speedMs - 3.0) / 14.0, 0, 1);
-  c.yawRate = THREE.MathUtils.lerp(ackermannYawRate, c.yawRate + dynamicYawAccel * dt, speedBlend);
+  if (airborne) {
+    c.yawRate += dynamicYawAccel * dt; // no tyre yaw while the car is in the air
+  } else {
+    c.yawRate = THREE.MathUtils.lerp(ackermannYawRate, c.yawRate + dynamicYawAccel * dt, speedBlend);
+  }
 
   const axWorld = (totalLongForce * sinY + totalLatForce * cosY) / c.mass;
   const azWorld = (totalLongForce * cosY - totalLatForce * sinY) / c.mass;
@@ -3266,17 +3483,26 @@ function stepPlayerPhysics(dt) {
     car.gear = speedMs < 12 ? 1 : speedMs < 24 ? 2 : speedMs < 38 ? 3 : speedMs < 52 ? 4 : speedMs < 66 ? 5 : 6;
   }
 
+  // Sand under the car removes tyre grip. Set it before the physics step.
+  const relPre = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
+  const latPre = relPre.dot(nearest.sample.right);
+  car.surfaceGrip = isOnSand(nearest.sample, latPre) ? SAND_GRIP : 1.0;
+
   // Player and AI share the exact same vehicle dynamics model.
   const dyn = stepCarDynamics(car, dt);
   const slipAngleF = dyn.slipAngleF;
   const slipAngleR = dyn.slipAngleR;
   car.y = THREE.MathUtils.lerp(car.y || 0, nearest.sample.pt.y, dt * 18);
+  updateAirborne(car, dt);
 
   const rel = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
   const latOff = rel.dot(nearest.sample.right);
   const halfWPlayer = nearest.sample.halfW || TRACK_HALF_WIDTH;
   const wallOffPlayer = nearest.sample.wallOff || WALL_OFFSET;
   const maxWall = wallOffPlayer - 1.4;
+
+  // Sausage kerb on the inside apex: launch the car into the air and spin it.
+  checkSausageKerb(car, nearest.sample, latOff, Math.hypot(car.vx, car.vz), dt, true);
 
   const isOffTrack = Math.abs(latOff) > (halfWPlayer + KERB_WIDTH + 0.3);
   const inKerbBand = Math.abs(latOff) >= (halfWPlayer - 0.3) && Math.abs(latOff) <= (halfWPlayer + KERB_WIDTH + 0.25);
@@ -3293,8 +3519,9 @@ function stepPlayerPhysics(dt) {
 
   if (isOffTrack && Math.abs(latOff) <= maxWall) {
     const gravelBrake = Math.min(1.0, (Math.abs(latOff) - (halfWPlayer + KERB_WIDTH)) / 2.5);
-    car.vx *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
-    car.vz *= Math.max(0.85, 1.0 - gravelBrake * 3.5 * dt);
+    const slowRate = car.surfaceGrip < 1 ? 5.5 : 3.5;
+    car.vx *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
+    car.vz *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
     if (speedMs > 10 && Math.random() < 0.25) {
       spawnDamageSmoke(car.x, 0.2, car.z, false);
     }
@@ -3441,7 +3668,7 @@ function drawMinimap() {
 }
 
 function updateVisualsAndHUD(dt) {
-  playerVisual.root.position.set(car.x, car.y || 0, car.z);
+  playerVisual.root.position.set(car.x, (car.y || 0) + (car.airY || 0), car.z);
   playerVisual.root.rotation.y = car.yaw;
   playerVisual.brakeLightMat.color.setHex(car.brake > 0.05 ? 0xff1122 : 0x440000);
 
@@ -3479,7 +3706,7 @@ function updateVisualsAndHUD(dt) {
   camera.fov = THREE.MathUtils.lerp(camera.fov, targetFOV, dt * 6);
   camera.updateProjectionMatrix();
 
-  const cy = car.y || 0;
+  const cy = (car.y || 0) + (car.airY || 0);
   if (cameraMode === 0) {
     const targetCam = new THREE.Vector3(car.x, cy + 2.6, car.z).addScaledVector(forward, -6.5);
     camera.position.lerp(targetCam, dt * 12);
@@ -3738,6 +3965,7 @@ function triggerPitRepairWithFreeze() {
   car.engineStalled = false;
   car.frontCrumple = 0;
   car.wingCrumple = 0;
+  car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
 
   if (playerVisual) {
     playerVisual.mainHull.position.set(0, 0, 0);
@@ -3776,6 +4004,7 @@ function repairAndResetDamage() {
   car.engineStalled = false;
   car.frontCrumple = 0;
   car.wingCrumple = 0;
+  car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
   if (playerVisual) {
     playerVisual.mainHull.position.set(0, 0, 0);
     playerVisual.splitter.position.set(0, 0.18, 2.22);
@@ -3889,6 +4118,7 @@ function resetCarToStart() {
   car.x = pos.x; car.y = s.pt.y; car.z = pos.z;
   car.yaw = Math.atan2(s.tan.x, s.tan.z);
   car.vx = 0; car.vz = 0; car.yawRate = 0;
+  car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100; car.drsGapSec = null;
   car.lapStartTime = performance.now();
   car.passedHalfway = false;
