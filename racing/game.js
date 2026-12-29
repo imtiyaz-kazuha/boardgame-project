@@ -2245,7 +2245,7 @@ function spawnAiGrid(count, customGridOrder = null) {
       mass: 1250, inertia: 2150, wheelbase: 2.75, cgFront: 1.34, cgRear: 1.41,
       wingLevel: 8, compound: 'soft', damageHealth: 100, engineAlive: true, handbrake: false, downforceN: 0,
       targetLat: lanePref, attackCar: null, attackSide: 0, attackTimer: 0, diveTimer: 0,
-      defendCar: null, defendSide: 0, defendTimer: 0, defendCooldown: 0,
+      defendCar: null, defendSide: 0, defendTimer: 0,
       lanePref,
       laps: 1,
       progressT: s.t,
@@ -2347,7 +2347,7 @@ function stepAiPhysics(dt) {
 
     // ---------- Race awareness: cars ahead, behind, and alongside ----------
     let ahead = null, aheadGapM = Infinity, aheadLat = 0;
-    let behind = null, behindGapM = Infinity;
+    let behind = null, behindGapM = Infinity, behindLat = 0;
     const alongside = [];
     for (const other of racers) {
       if (other === ai) continue;
@@ -2361,15 +2361,14 @@ function stepAiPhysics(dt) {
       if (dLong > 0.6 && dLong < 55 && Math.abs(dLat) < 5.5 && dLong < aheadGapM) {
         ahead = other; aheadGapM = dLong; aheadLat = other._lat;
       }
-      if (dLong < -0.6 && dLong > -30 && Math.abs(dLat) < 4.8 && -dLong < behindGapM) {
-        behind = other; behindGapM = -dLong;
+      if (dLong < -0.6 && dLong > -45 && Math.abs(dLat) < 6.5 && -dLong < behindGapM) {
+        behind = other; behindGapM = -dLong; behindLat = other._lat;
       }
     }
 
     ai.attackTimer = Math.max(0, ai.attackTimer - dt);
     ai.diveTimer = Math.max(0, ai.diveTimer - dt);
     ai.defendTimer = Math.max(0, ai.defendTimer - dt);
-    ai.defendCooldown = Math.max(0, ai.defendCooldown - dt);
 
     // ---------- Scan the upcoming corner ----------
     let cornerKappa = 0, cornerDist = Infinity, cornerInside = -1;
@@ -2418,16 +2417,36 @@ function stepAiPhysics(dt) {
     }
     const diving = ai.diveTimer > 0 && ai.attackCar !== null && cornerAhead && cornerDist > 4;
 
-    // ---------- Defending: cover the inside once, leave a car width (F1 style) ----------
-    if (behind && behindGapM < 20 && cornerAhead && cornerDist < 120 && cornerDist > 12) {
-      if (ai.defendCar !== behind && ai.defendCooldown <= 0) {
-        ai.defendCar = behind;
+    // ---------- Defending: block the car behind aggressively ----------
+    // Any car close behind is a threat. Cover the inside of the next corner from far back and
+    // hold it. On a straight, move across to block the side the attacker pulls out to. Only the
+    // wheel-to-wheel rule below stops the move, so the car never steers into a car alongside.
+    let defending = false;
+    let defendTargetLat = 0;
+    if (behind && behindGapM < 40 && speedMs > 12) {
+      const edge = halfWNow - 1.4;
+      const baseLat = nearest.sample.raceOffset;
+      if (cornerAhead && cornerDist < 150) {
+        // Cover the inside of the next corner: sit on the inside of the racing line, as far as
+        // the edge of the track. The line only shifts a few metres, so the corner speed profile
+        // of the racing line stays valid and the car stays on the track.
+        defendTargetLat = THREE.MathUtils.clamp(baseLat + cornerInside * 2.8, -edge, edge);
+        defending = true;
         ai.defendSide = cornerInside;
-        ai.defendTimer = 2.6;
-        ai.defendCooldown = 4.2;
+      } else if (behindGapM < 30 && Math.abs(behindLat - baseLat) > 1.0) {
+        // Straight: move across to the side the attacker is using, up to 4 m off the line.
+        defendTargetLat = THREE.MathUtils.clamp(behindLat, baseLat - 4.0, baseLat + 4.0);
+        defendTargetLat = THREE.MathUtils.clamp(defendTargetLat, -edge, edge);
+        defending = true;
+        ai.defendSide = Math.sign(behindLat - baseLat) || 1;
+      } else if (behindGapM < 16) {
+        // Close on the gearbox: hold the racing line so no inside gap opens up.
+        defendTargetLat = baseLat;
+        defending = true;
       }
     }
-    if (ai.defendTimer <= 0) ai.defendCar = null;
+    ai.defendCar = defending ? behind : null;
+    ai.defendTimer = defending ? 0.4 : Math.max(0, ai.defendTimer - dt);
 
     // ---------- Target lateral position: racing line plus a small tactical offset ----------
     // Fraction of the reference (soft-tyre, full grip) speed this driver commits to.
@@ -2438,21 +2457,31 @@ function stepAiPhysics(dt) {
     // Tactical offset from the racing line (lane position, attack, defend). It is kept
     // small in corners so the car still enters wide and hits the apex.
     let wantOffset = ai.lanePref * 0.45 * (1 - cornerBlend);
-    if (ai.attackCar === ahead && ahead) {
+    const attacking = ai.attackCar === ahead && ahead !== null;
+    if (attacking) {
       const side = ai.attackSide || 1;
       const maxEdge = halfWNow - 1.05;
       let attackLat = aheadLat + side * (diving ? 2.4 : 2.9);
       attackLat = THREE.MathUtils.clamp(attackLat, -maxEdge, maxEdge);
       const blend = THREE.MathUtils.clamp((34 - aheadGapM) / 16, 0, 1);
       wantOffset = THREE.MathUtils.lerp(wantOffset, attackLat - nearest.sample.raceOffset, blend);
-    } else if (ai.defendTimer > 0 && cornerAhead) {
-      wantOffset = THREE.MathUtils.lerp(wantOffset, ai.defendSide * 2.9, 0.75);
+    } else if (defending) {
+      // Aim the car at the blocking lateral position.
+      wantOffset = defendTargetLat - nearest.sample.raceOffset;
     }
-    const maxTactOff = THREE.MathUtils.lerp(2.8, 0.9, cornerBlend);
-    wantOffset = THREE.MathUtils.clamp(wantOffset, -maxTactOff, maxTactOff);
-    ai.tactOffset = THREE.MathUtils.lerp(ai.tactOffset || 0, wantOffset, THREE.MathUtils.clamp(dt * 3.0, 0, 1));
+    if (defending && !attacking) {
+      // A defending car may use the full width of the track to shut the door.
+      const edge = halfWNow - 1.4;
+      wantOffset = THREE.MathUtils.clamp(wantOffset, -edge - nearest.sample.raceOffset, edge - nearest.sample.raceOffset);
+    } else {
+      const maxTactOff = THREE.MathUtils.lerp(2.8, 0.9, cornerBlend);
+      wantOffset = THREE.MathUtils.clamp(wantOffset, -maxTactOff, maxTactOff);
+    }
+    ai.tactOffset = THREE.MathUtils.lerp(ai.tactOffset || 0, wantOffset, THREE.MathUtils.clamp(dt * (defending && !attacking ? 3.6 : 3.0), 0, 1));
 
     // Wheel-to-wheel: if a car is alongside, leave it a car width. Never steer into it.
+    // This target also feeds the steering below, so a defending car stops at a car width
+    // instead of moving into a car that is already alongside.
     let desiredLat = nearest.sample.raceOffset + ai.tactOffset;
     for (const o of alongside) {
       if (Math.abs(desiredLat - o.lat) < 2.6) {
@@ -2462,13 +2491,14 @@ function stepAiPhysics(dt) {
     }
     desiredLat = THREE.MathUtils.clamp(desiredLat, -(halfWNow - 1.0), halfWNow - 1.0);
     ai.targetLat = desiredLat;
+    const steerOffset = desiredLat - nearest.sample.raceOffset;
 
     // ---------- Steering: curvature control on the racing line ----------
     // Feed-forward from the line's own curvature plus a PD correction on the lateral and
     // heading error relative to the line. steerForCurvature() turns the commanded curvature
     // into the steady-state steering angle of the car model.
     const sNow = nearest.sample;
-    const eLat = latOff - (sNow.raceOffset + ai.tactOffset);
+    const eLat = latOff - (sNow.raceOffset + steerOffset);
     // Heading error uses the direction of travel (not the body yaw), so the cornering
     // sideslip of the rear axle cannot hold the car off the line.
     const travelYaw = speedMs > 4 ? Math.atan2(ai.vx, ai.vz) : ai.yaw;
