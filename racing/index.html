@@ -59,6 +59,7 @@
                 <option value="weekend" selected>GP Weekend</option>
                 <option value="race">Race only</option>
                 <option value="quali">Quali only</option>
+                <option value="hotlap">Hotlap — solo time attack</option>
               </select>
             </div>
             <div class="field">
@@ -71,6 +72,8 @@
               </select>
             </div>
           </div>
+
+          <p class="field-note">Hotlap: no AI and no lap limit. The lap clock starts at the line.</p>
 
           <div class="field">
             <label for="menuAiSkill"><span><span class="num">04</span>AI Pace</span></label>
@@ -131,7 +134,7 @@
               <label for="menuDamageMode"><span><span class="num">08</span>Damage</span></label>
               <select id="menuDamageMode" class="sim-select">
                 <option value="simulation" selected>Simulation</option>
-                <option value="arcade">Arcade</option>
+                <option value="arcade">Arcade — no damage</option>
               </select>
             </div>
           </div>
@@ -147,6 +150,7 @@
               <div><kbd>C</kbd><kbd>R</kbd> Cam / Pit service</div>
               <div><kbd>Esc</kbd> Pause and settings</div>
               <div><kbd>Tab</kbd> Garage setup</div>
+              <div><kbd>Wheel</kbd> Steer, pedals · A DRS · B ERS · X Drift · Y Cam</div>
             </div>
           </div>
         </div>
@@ -271,6 +275,7 @@
       </div>
       <div class="hud-times">
         <div>Time <span id="currentLapTime">00:00.000</span></div>
+        <div>Last <span id="lastLapTime">--:--.---</span></div>
         <div>Best <span id="bestLapTime" class="best">--:--.---</span></div>
       </div>
     </div>
@@ -481,9 +486,13 @@
           <button class="gfx-pick-btn" data-tier="ultra">ULTRA</button>
         </div>
       </div>
+      <div class="wheel-block">
+        <span id="wheelStatus" class="wheel-status">Wheel: not connected</span>
+        <button id="wheelRecalBtn" class="gfx-pick-btn" type="button">Relearn pedals</button>
+      </div>
     </div>
   </div>
 
-  <script src="game.js?v=9.0"></script>
+  <script src="game.js?v=9.1"></script>
 </body>
 </html>
