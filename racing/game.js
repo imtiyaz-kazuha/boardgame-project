@@ -1178,7 +1178,7 @@ let showRacingLine = false;
 // It includes downforce-boosted brake force, aero drag and rolling resistance.
 function aiBrakeDecel(v) {
   // The AI plans with a small braking margin so it can finish braking before turn-in.
-  return carBrakeDecel(v) * 0.96;
+  return carBrakeDecel(v) * 0.92;
 }
 
 function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
@@ -3845,7 +3845,7 @@ const CAR_PHYS = {
   idleRpm: 1200, redlineRpm: 8600,
   shiftUpRpm: 8100, shiftDownRpm: 5000, shiftCut: 0.10,
   ratios: [0, 13.2, 9.6, 7.4, 5.95, 4.85, 3.47],
-  rollResist: 8
+  rollResist: 6
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
@@ -4118,7 +4118,7 @@ function stepCarDynamics(c, dt) {
   // ---------- Sum of forces ----------
   const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
   const dragForce = 0.5 * 1.225 * (0.62 + c.wingLevel * 0.036) * drsDragMultiplier * vLong * Math.abs(vLong);
-  const totalLongForce = fLongF + fLongR - engBrake - dragForce - vLong * 6;
+  const totalLongForce = fLongF + fLongR - engBrake - dragForce - vLong * P.rollResist;
   const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR;
 
   const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
