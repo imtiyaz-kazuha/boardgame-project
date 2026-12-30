@@ -3835,7 +3835,7 @@ const CAR_PHYS = {
   cgHeight: 0.30,       // height of the centre of gravity (m) for the load transfer
   rearGrip: 1.08,       // wider rear tyres: extra rear grip for stability
   brakeMax: 24000,      // brake force at full pedal (N)
-  brakeFrontBias: 0.04, // extra front share on top of the load split
+  brakeFrontBias: 0.12, // extra front share on top of the load split
   driveEff: 0.92,
   wheelR: 0.355,
   handbrakeRearLat: 0.4,
@@ -4083,7 +4083,7 @@ function stepCarDynamics(c, dt) {
   // Engine braking with the throttle closed
   let engBrake = 0;
   if (c.engineAlive !== false && c.throttle < 0.05 && Math.abs(vLong) > 1 && !airborne) {
-    engBrake = Math.sign(vLong) * Math.min(600, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.08 * ratio * P.driveEff / P.wheelR);
+    engBrake = Math.sign(vLong) * Math.min(400, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.06 * ratio * P.driveEff / P.wheelR);
   }
 
   // ---------- Brakes: split between the axles by their grip, slightly front biased ----------
@@ -4097,29 +4097,19 @@ function stepCarDynamics(c, dt) {
   const latAvailF = Math.sqrt(Math.max(0, capF * capF - fLatFd * fLatFd));
   const latAvailR = Math.sqrt(Math.max(0, capR * capR - fLatRd * fLatRd));
 
+  // Brakes are ABS-limited: they never lock the wheels, so steering grip stays.
   let fLongF, fLatF = fLatFd, lockupF = false;
-  if (Math.abs(brakeReqF) > latAvailF * 1.12 + 250 && !airborne) {
-    lockupF = true;                                  // front wheels lock: steering grip is lost
-    fLongF = Math.sign(brakeReqF) * capF * 0.84;
-    fLatF = fLatFd * 0.5;
-  } else {
-    fLongF = Math.max(-latAvailF, Math.min(latAvailF, brakeReqF));
-  }
+  fLongF = Math.max(-latAvailF, Math.min(latAvailF, brakeReqF));
 
   let fLongR, fLatR = fLatRd, lockupR = false, wheelSpinNow = false;
-  if (Math.abs(brakeReqR) > latAvailR * 1.12 + 250 && !airborne) {
-    lockupR = true;                                  // rear wheels lock under the handbrake
-    fLongR = Math.sign(brakeReqR) * capR * 0.84;
-    fLatR = fLatRd * 0.35;
-  } else {
-    let driveForce = driveReq;
-    if (driveReq > latAvailR + 1 && driveReq > 400) {
-      wheelSpinNow = true;                           // power wheelspin: drive is clipped at the grip left
-      driveForce = latAvailR * 0.97;
-    }
-    const rearBrake = Math.max(-latAvailR, Math.min(latAvailR, brakeReqR));
-    fLongR = driveForce + rearBrake;
+  let driveForce = driveReq;
+  if (driveReq > latAvailR + 1 && driveReq > 400 && !airborne) {
+    wheelSpinNow = true;                           // power wheelspin: drive is clipped at the grip left
+    driveForce = latAvailR * 0.97;
   }
+  // Drive and brake share the rear grip; clamp the sum so the rear cannot be over-braked.
+  const rearLongReq = driveForce + brakeReqR;
+  fLongR = Math.max(-latAvailR, Math.min(latAvailR, rearLongReq));
   // Wheelspin amount for rpm and sound (the rear wheels turn faster than the car).
   const spinExcess = wheelSpinNow ? driveReq / Math.max(1, latAvailR) : 0;
   const spinTarget = wheelSpinNow ? Math.min(0.55, 0.1 + 0.3 * (spinExcess - 1)) : 0;
@@ -4128,11 +4118,11 @@ function stepCarDynamics(c, dt) {
   // ---------- Sum of forces ----------
   const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
   const dragForce = 0.5 * 1.225 * (0.62 + c.wingLevel * 0.036) * drsDragMultiplier * vLong * Math.abs(vLong);
-  const totalLongForce = fLongF + fLongR - engBrake - dragForce - vLong * P.rollResist;
+  const totalLongForce = fLongF + fLongR - engBrake - dragForce - vLong * 6;
   const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR;
 
   const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
-  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 2800) / c.inertia;
+  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 3600) / c.inertia;
   const speedBlend = THREE.MathUtils.clamp((speedMs - 3.0) / 14.0, 0, 1);
   if (airborne) {
     c.yawRate += dynamicYawAccel * dt; // no tyre yaw while the car is in the air
@@ -4145,8 +4135,8 @@ function stepCarDynamics(c, dt) {
   c.vx += axWorld * dt;
   c.vz += azWorld * dt;
 
-  if (speedMs > 0.2 && speedMs < 8.0 && !c.handbrake && Math.abs(c.steerAngle) < 0.15) {
-    const align = (1.0 - speedMs / 8.0) * 2.5 * dt;
+  if (speedMs > 0.2 && speedMs < 12.0 && !c.handbrake && Math.abs(c.steerAngle) < 0.2) {
+    const align = (1.0 - speedMs / 12.0) * 3.0 * dt;
     const forwardSign = vLong >= -0.1 ? 1 : -1;
     c.vx = THREE.MathUtils.lerp(c.vx, Math.sin(c.yaw) * speedMs * forwardSign, align);
     c.vz = THREE.MathUtils.lerp(c.vz, Math.cos(c.yaw) * speedMs * forwardSign, align);
