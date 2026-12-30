@@ -2863,7 +2863,6 @@ function setupErgonomicMultiTouch() {
     { id: 'touchBrake', prop: 'brake', isToggle: false },
     { id: 'touchLeft', prop: 'left', isToggle: false },
     { id: 'touchRight', prop: 'right', isToggle: false },
-    { id: 'touchHandbrake', prop: 'handbrake', isToggle: false },
     {
       id: 'touchDrs',
       isToggle: true,
@@ -3070,7 +3069,6 @@ function pollWheel() {
   const btns = pad.buttons || [];
   const pressed = (i) => !!(btns[i] && (btns[i].pressed || btns[i].value > 0.5));
   const justPressed = (i) => pressed(i) && !wheelPrevButtons[i];
-  wheelState.handbrake = pressed(2) ? 1 : 0;
   if (!isMenuOpen && !isRaceFinished) {
     if (justPressed(0) && car.drsAvailable && car.brake < 0.05) car.drsActive = !car.drsActive;
     if (justPressed(1) && car.ersBattery > 2) car.ersActive = !car.ersActive;
@@ -3694,13 +3692,13 @@ const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
 // and brakes and drive share the tyre grip with cornering.
 const CAR_PHYS = {
   g: 9.81,
-  mu: 2.6,              // peak tyre grip at nominal load (slick; arcade-high for GT3)
-  loadSens: 0.10,       // grip falls as wheel load rises (slightly milder for stability)
+  mu: 2.0,              // peak tyre grip at nominal load (slick)
+  loadSens: 0.14,       // grip falls as wheel load rises
   rollFront: 0.55,      // share of roll load transfer on the front axle
   aeroFront: 0.42,      // share of downforce on the front axle
   cgHeight: 0.30,       // height of the centre of gravity (m) for the load transfer
-  rearGrip: 1.22,       // wider rear tyres: extra rear grip that keeps the car stable
-  brakeMax: 28000,      // brake force at full pedal (N)
+  rearGrip: 1.08,       // wider rear tyres: extra rear grip for stability
+  brakeMax: 24000,      // brake force at full pedal (N)
   brakeFrontBias: 0.04, // extra front share on top of the load split
   driveEff: 0.92,
   wheelR: 0.355,
@@ -3711,11 +3709,11 @@ const CAR_PHYS = {
   idleRpm: 1200, redlineRpm: 8600,
   shiftUpRpm: 8100, shiftDownRpm: 5000, shiftCut: 0.10,
   ratios: [0, 13.2, 9.6, 7.4, 5.95, 4.85, 3.47],
-  rollResist: 10
+  rollResist: 8
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 1.12, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+const AI_TUNE = { cornerGrip: 1.0, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
 
 function engineTorqueAt(rpm) {
   const x = (rpm - CAR_PHYS.torquePeakRpm) / CAR_PHYS.torqueSpan;
@@ -3728,7 +3726,7 @@ function carGripLimits(v, ax, ay, compoundGrip, wingLevel, drsActive) {
   const P = CAR_PHYS;
   const m = 1250, g = P.g;
   const L = 2.75, cgF = 1.34, cgR = 1.41, h = P.cgHeight, tw = 1.96;
-  const aeroArea = 1.85 + (wingLevel || 8) * 0.32;
+  const aeroArea = 1.5 + (wingLevel || 8) * 0.25;
   const downforceN = 0.5 * 1.225 * aeroArea * (drsActive ? 0.65 : 1.0) * v * v;
   const dLong = m * ax * h / L;               // forward accel moves load to the rear
   const FzF = Math.max(0.1 * m * g, m * g * cgR / L - dLong + downforceN * P.aeroFront);
@@ -3949,7 +3947,7 @@ function stepCarDynamics(c, dt) {
   // Engine braking with the throttle closed
   let engBrake = 0;
   if (c.engineAlive !== false && c.throttle < 0.05 && Math.abs(vLong) > 1 && !airborne) {
-    engBrake = Math.sign(vLong) * Math.min(900, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.10 * ratio * P.driveEff / P.wheelR);
+    engBrake = Math.sign(vLong) * Math.min(600, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.08 * ratio * P.driveEff / P.wheelR);
   }
 
   // ---------- Brakes: split between the axles by their grip, slightly front biased ----------
@@ -3998,7 +3996,7 @@ function stepCarDynamics(c, dt) {
   const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR;
 
   const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
-  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 3200) / c.inertia;
+  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 2800) / c.inertia;
   const speedBlend = THREE.MathUtils.clamp((speedMs - 3.0) / 14.0, 0, 1);
   if (airborne) {
     c.yawRate += dynamicYawAccel * dt; // no tyre yaw while the car is in the air
@@ -4011,8 +4009,8 @@ function stepCarDynamics(c, dt) {
   c.vx += axWorld * dt;
   c.vz += azWorld * dt;
 
-  if (speedMs > 0.2 && speedMs < 10.0 && !c.handbrake) {
-    const align = (1.0 - speedMs / 10.0) * 5.0 * dt;
+  if (speedMs > 0.2 && speedMs < 8.0 && !c.handbrake && Math.abs(c.steerAngle) < 0.15) {
+    const align = (1.0 - speedMs / 8.0) * 2.5 * dt;
     const forwardSign = vLong >= -0.1 ? 1 : -1;
     c.vx = THREE.MathUtils.lerp(c.vx, Math.sin(c.yaw) * speedMs * forwardSign, align);
     c.vz = THREE.MathUtils.lerp(c.vz, Math.cos(c.yaw) * speedMs * forwardSign, align);
@@ -4043,8 +4041,6 @@ function stepCarDynamics(c, dt) {
 function stepPlayerPhysics(dt) {
   const wantThrottle = Math.max((keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0, wheelState.throttle);
   const wantBrake    = Math.max((keys['KeyS'] || keys['ArrowDown'] || touchState.brake) ? 1 : 0, wheelState.brake);
-  const wantHB       = (keys['Space'] || touchState.handbrake || wheelState.handbrake) ? 1 : 0;
-
   let steerInput = -wheelState.steer;
   if (keys['KeyA'] || keys['ArrowLeft'] || touchState.left) steerInput += 1;
   if (keys['KeyD'] || keys['ArrowRight'] || touchState.right) steerInput -= 1;
@@ -4055,7 +4051,7 @@ function stepPlayerPhysics(dt) {
 
   car.throttle = THREE.MathUtils.lerp(car.throttle, wantThrottle, dt * 14);
   car.brake    = THREE.MathUtils.lerp(car.brake, targetBrake, dt * 16);
-  car.handbrake = wantHB;
+  car.handbrake = false;
 
   const speedMs = Math.hypot(car.vx, car.vz);
   const sinY = Math.sin(car.yaw);
