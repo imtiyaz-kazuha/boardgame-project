@@ -3711,7 +3711,7 @@ const CAR_PHYS = {
   idleRpm: 1200, redlineRpm: 8600,
   shiftUpRpm: 8100, shiftDownRpm: 5000, shiftCut: 0.10,
   ratios: [0, 13.2, 9.6, 7.4, 5.95, 4.85, 3.47],
-  rollResist: 16
+  rollResist: 10
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
@@ -3930,8 +3930,11 @@ function stepCarDynamics(c, dt) {
   const shapeF = Math.sin(1.3 * Math.atan(9.5 * slipAngleF));
   const shapeR = Math.sin(1.3 * Math.atan(9.8 * slipAngleR));
   const latCapR = capR * (c.handbrake ? P.handbrakeRearLat : 1.0);
-  const fLatFd = -shapeF * capF;
-  const fLatRd = -shapeR * latCapR;
+  // Tyres make no lateral force at a standstill: steering a stopped car must not
+  // push it sideways (this is what caused the tank turn at low speed).
+  const latSpeedScale = THREE.MathUtils.clamp(speedMs / 4.0, 0, 1);
+  const fLatFd = -shapeF * capF * latSpeedScale;
+  const fLatRd = -shapeR * latCapR * latSpeedScale;
 
   // ---------- Drive force at the rear axle: engine torque + ERS torque through the gears ----------
   const basePower = (c.engineAlive === false) ? 0 : (0.35 + 0.65 * ((c.damageHealth === undefined ? 100 : c.damageHealth) / 100));
@@ -3946,7 +3949,7 @@ function stepCarDynamics(c, dt) {
   // Engine braking with the throttle closed
   let engBrake = 0;
   if (c.engineAlive !== false && c.throttle < 0.05 && Math.abs(vLong) > 1 && !airborne) {
-    engBrake = Math.sign(vLong) * Math.min(1600, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.20 * ratio * P.driveEff / P.wheelR);
+    engBrake = Math.sign(vLong) * Math.min(900, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.10 * ratio * P.driveEff / P.wheelR);
   }
 
   // ---------- Brakes: split between the axles by their grip, slightly front biased ----------
@@ -4008,16 +4011,16 @@ function stepCarDynamics(c, dt) {
   c.vx += axWorld * dt;
   c.vz += azWorld * dt;
 
-  if (speedMs > 0.2 && speedMs < 14.0 && !c.handbrake) {
-    const align = (1.0 - speedMs / 14.0) * 10.0 * dt;
+  if (speedMs > 0.2 && speedMs < 10.0 && !c.handbrake) {
+    const align = (1.0 - speedMs / 10.0) * 5.0 * dt;
     const forwardSign = vLong >= -0.1 ? 1 : -1;
     c.vx = THREE.MathUtils.lerp(c.vx, Math.sin(c.yaw) * speedMs * forwardSign, align);
     c.vz = THREE.MathUtils.lerp(c.vz, Math.cos(c.yaw) * speedMs * forwardSign, align);
   }
   // Brakes bring the car to a clean stop instead of creeping.
   if (Math.abs(vLong) < 0.4 && c.brake > 0.05 && c.throttle < 0.05) {
-    c.vx *= 0.8;
-    c.vz *= 0.8;
+    c.vx *= 0.85;
+    c.vz *= 0.85;
   }
 
   c.x += c.vx * dt;
