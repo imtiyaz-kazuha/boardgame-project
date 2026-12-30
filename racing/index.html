@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="racing.css" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="../shared/multi-peer-engine.js"></script>
 </head>
 <body>
 
@@ -162,6 +164,7 @@
         </div>
         <div class="foot-actions">
           <button id="resumeRaceBtn" class="btn-resume hidden">Resume</button>
+          <button id="mpLobbyBtn" class="btn-ghost">MULTIPLAYER</button>
           <button id="startRaceBtn" class="btn-start">Start Event →</button>
         </div>
       </footer>
@@ -181,6 +184,30 @@
       <div class="modal-actions">
         <button id="qualiToRaceBtn" class="btn-primary">Proceed to Grid →</button>
         <button id="qualiRestartBtn" class="btn-ghost">↺ Retry Quali</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2P Multiplayer Lobby -->
+  <div id="mpLobbyModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-strip cyan"></div>
+      <div class="modal-kicker">Multiplayer · P2P Lobby</div>
+      <h2 class="modal-title">Race With Friends</h2>
+      <div class="modal-sub">Host a room or join with a code. Runs browser-to-browser.</div>
+
+      <div id="mpHostSection" class="stack">
+        <button id="mpHostBtn" class="btn-primary">Host a Room</button>
+        <div id="mpHostCode" class="field-note hidden"></div>
+        <input id="mpJoinInput" class="sim-select" placeholder="Room code to join" />
+        <button id="mpJoinBtn" class="btn-ghost">Join Room</button>
+      </div>
+      <div id="mpStatus" class="field-note"></div>
+      <div id="mpConnected" class="field-note"></div>
+
+      <div class="modal-actions">
+        <button id="mpStartBtn" class="btn-primary hidden">Start MP Race →</button>
+        <button id="mpCloseBtn" class="btn-ghost">Close</button>
       </div>
     </div>
   </div>
@@ -493,6 +520,6 @@
     </div>
   </div>
 
-  <script src="game.js?v=9.11"></script>
+  <script src="game.js?v=9.15"></script>
 </body>
 </html>
