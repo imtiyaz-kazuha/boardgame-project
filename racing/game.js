@@ -2856,7 +2856,9 @@ function stepAiPhysics(dt) {
     }
 
     // ---------- Shared physics step (identical to player) ----------
-    ai.surfaceGrip = isOnSand(nearest.sample, latOff) ? SAND_GRIP : 1.0;
+    const halfWAi = nearest.sample.halfW || TRACK_HALF_WIDTH;
+    const offTrackAi = Math.abs(latOff) > halfWAi + KERB_WIDTH + 0.3;
+    ai.surfaceGrip = isOnSand(nearest.sample, latOff) ? SAND_GRIP : (offTrackAi ? 0.45 : 1.0);
     stepCarDynamics(ai, dt);
     updateAirborne(ai, dt);
 
@@ -2870,12 +2872,8 @@ function stepAiPhysics(dt) {
 
     // Gravel / runoff slows the car just like the player's car
     const offLimit = halfWall + KERB_WIDTH + 0.3;
-    if (Math.abs(latWall) > offLimit && Math.abs(latWall) <= maxBarrier) {
-      const gravelBrake = Math.min(1.0, (Math.abs(latWall) - (halfWall + KERB_WIDTH)) / 2.5);
-      const slowRate = ai.surfaceGrip < 1 ? 5.5 : 3.5;
-      ai.vx *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
-      ai.vz *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
-    }
+    // Off-track no longer stops the car; low grip makes it hard to control.
+    // (no hard slowdown)
 
     // Sausage kerb on the inside apex: launch the car into the air and spin it.
     checkSausageKerb(ai, wallCheck, latWall, Math.hypot(ai.vx, ai.vz), dt, false);
@@ -4210,16 +4208,19 @@ function stepPlayerPhysics(dt) {
 
   // Gear and rpm now come from the engine and gearbox inside stepCarDynamics(car, dt).
 
-  // Sand under the car removes tyre grip. Set it before the physics step.
+  // Off-track (runoff or sand) removes tyre grip, so the car keeps moving but
+  // steers, brakes and accelerates badly. Sand is the worst.
   const relPre = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
   const latPre = relPre.dot(nearest.sample.right);
-  car.surfaceGrip = isOnSand(nearest.sample, latPre) ? SAND_GRIP : 1.0;
+  const halfWPre = nearest.sample.halfW || TRACK_HALF_WIDTH;
+  const offTrackPre = Math.abs(latPre) > halfWPre + KERB_WIDTH + 0.3;
+  car.surfaceGrip = isOnSand(nearest.sample, latPre) ? SAND_GRIP : (offTrackPre ? 0.45 : 1.0);
 
   // Player and AI share the exact same vehicle dynamics model.
   const dyn = stepCarDynamics(car, dt);
   const slipAngleF = dyn.slipAngleF;
   const slipAngleR = dyn.slipAngleR;
-  car.y = THREE.MathUtils.lerp(car.y || 0, nearest.sample.pt.y, dt * 18);
+  car.y = THREE.MathUtils.lerp(car.y || 0, nearest.sample.pt.y, 1 - Math.exp(-18 * dt));
   const wasAirborne = (car.airY || 0) > 0.05;
   updateAirborne(car, dt);
   if (wasAirborne && car.airY === 0) playLandSound();
@@ -4246,12 +4247,9 @@ function stepPlayerPhysics(dt) {
     }
   }
 
+  // Off-track no longer stops the car; the low grip makes it hard to control.
   if (isOffTrack && Math.abs(latOff) <= maxWall) {
-    const gravelBrake = Math.min(1.0, (Math.abs(latOff) - (halfWPlayer + KERB_WIDTH)) / 2.5);
-    const slowRate = car.surfaceGrip < 1 ? 5.5 : 3.5;
-    car.vx *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
-    car.vz *= Math.max(0.85, 1.0 - gravelBrake * slowRate * dt);
-    if (speedMs > 10 && Math.random() < 0.25) {
+    if (speedMs > 10 && Math.random() < 0.12) {
       spawnDamageSmoke(car.x, 0.2, car.z, false);
     }
   }
@@ -4430,7 +4428,7 @@ function updateVisualsAndHUD(dt) {
   const cy = (car.y || 0) + (car.airY || 0);
   if (cameraMode === 0) {
     const targetCam = new THREE.Vector3(car.x, cy + 2.6, car.z).addScaledVector(forward, -6.5);
-    camera.position.lerp(targetCam, dt * 12);
+    camera.position.lerp(targetCam, 1 - Math.exp(-12 * dt));
     camera.lookAt(new THREE.Vector3(car.x, cy + 0.9, car.z).addScaledVector(forward, 6.0));
   } else {
     camera.position.copy(new THREE.Vector3(car.x, cy + 1.15, car.z).addScaledVector(forward, 0.4));
