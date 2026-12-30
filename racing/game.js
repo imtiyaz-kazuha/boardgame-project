@@ -1177,10 +1177,8 @@ let showRacingLine = false;
 // Full-brake deceleration of an AI car (soft tyres, wing 8) at speed v, in m/s^2.
 // It includes downforce-boosted brake force, aero drag and rolling resistance.
 function aiBrakeDecel(v) {
-  const wing = 8;
-  const df = 0.5 * 1.225 * (1.85 + wing * 0.32) * v * v;
-  const dfScale = 1.0 + Math.min(0.85, df / 9500);
-  return (22000 * Math.min(1.45, dfScale) + 0.5 * 1.225 * (0.68 + wing * 0.04) * v * v + 20 * v) / 1250;
+  // The AI plans with a small braking margin so it can finish braking before turn-in.
+  return carBrakeDecel(v) * 0.96;
 }
 
 function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
@@ -1210,18 +1208,19 @@ function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
 
 // Steady-state inverse of the car model: steering angle that holds curvature kappa at speed v.
 // Front and rear lateral forces needed for the turn are known from the yaw and lateral balance,
-// then inverted through the tyre curve (same force model as stepCarDynamics).
-function steerForCurvature(kappa, speedMs, gripMult, wingLevel) {
+// then inverted through the tyre model (same grip limits as stepCarDynamics).
+function steerForCurvature(kappa, speedMs, gripMult, wingLevel, ax) {
   const v = Math.max(6, speedMs);
   const m = 1250, cgF = 1.34, cgR = 1.41, wb = 2.75;
   const r = kappa * v;
-  const downGrip = 1.0 + Math.min(0.85, 0.5 * 1.225 * (1.85 + wingLevel * 0.32) * v * v / 9500);
-  const g = gripMult * downGrip;
-  const fMaxF = 17500 * g, fMaxR = 18500 * 1.1 * g;
+  // Load transfer from braking or throttle changes the grip balance, so the inverse
+  // needs the current longitudinal accel to give the right steering angle.
+  const caps = carGripLimits(v, ax || 0, v * r, gripMult, wingLevel, false);
+  const fMaxF = caps.capF, fMaxR = caps.capR;
   const fF = (m * v * r * cgR + r * 2600) / wb;
   const fR = (m * v * r * cgF - r * 2600) / wb;
   const slipOf = (f, fMax, k) => {
-    const u = Math.min(0.985, Math.abs(f) / fMax);
+    const u = Math.min(0.985, Math.abs(f) / Math.max(1, fMax));
     return -Math.sign(f) * Math.tan(Math.asin(u) / 1.3) / k;
   };
   const sF = slipOf(fF, fMaxF, 9.5);
@@ -1254,9 +1253,9 @@ function computeRacingLine(trackSamples, ds) {
   for (let i = 0; i < n; i++) {
     const s = trackSamples[i];
     if (!s.hasSausageL && !s.hasSausageR) continue;
-    for (let k = -5; k <= 5; k++) {
+    for (let k = -7; k <= 7; k++) {
       const j = wrap(i + k);
-      const extra = 1.8 * (1 - Math.abs(k) / 6);
+      const extra = 1.5 * (1 - Math.abs(k) / 8);
       const limit = Math.max(1.5, halfW[j] - 1.15 - extra);
       if (s.hasSausageR) limP[j] = Math.min(limP[j], limit);
       if (s.hasSausageL) limN[j] = Math.min(limN[j], limit);
@@ -1362,17 +1361,21 @@ function computeRacingLine(trackSamples, ds) {
 
   // Line curvature (signed, same sign convention as trackSamples[].curvature:
   // positive = corner turns toward -right) and reference corner speed
-  const AI_REF_AERO_AREA = 1.85 + 8 * 0.32;
   const AI_REF_COMPOUND = 1.08;
   const AI_V_CAP = 150;
   const K3 = new Float64Array(n), K1 = new Float64Array(n);
   for (let j = 0; j < n; j++) {
     const a = wrap(j - 3), b = j, c = wrap(j + 3);
     let ax = X[b] - X[a], az = Z[b] - Z[a], bx = X[c] - X[b], bz = Z[c] - Z[b];
-    K3[j] = -Math.atan2(ax * bz - az * bx, ax * bx + az * bz) / (3 * ds);
+    // Use the true length of the racing-line chords: where the line cuts inside, the
+    // line points are closer together than the track samples and a fixed ds would
+    // overstate the curvature (and create phantom slow spots).
+    let chord = 0.5 * (Math.hypot(ax, az) + Math.hypot(bx, bz));
+    K3[j] = -Math.atan2(ax * bz - az * bx, ax * bx + az * bz) / Math.max(0.1, chord);
     const a1 = wrap(j - 1), c1 = wrap(j + 1);
     ax = X[b] - X[a1]; az = Z[b] - Z[a1]; bx = X[c1] - X[b]; bz = Z[c1] - Z[b];
-    K1[j] = -Math.atan2(ax * bz - az * bx, ax * bx + az * bz) / ds;
+    chord = 0.5 * (Math.hypot(ax, az) + Math.hypot(bx, bz));
+    K1[j] = -Math.atan2(ax * bz - az * bx, ax * bx + az * bz) / Math.max(0.1, chord);
   }
   for (let i = 0; i < n; i++) {
     const s = trackSamples[i];
@@ -1384,13 +1387,7 @@ function computeRacingLine(trackSamples, ds) {
     s.lineKappa = kLine;
     s.lineKappaSigned = kSigned;
     if (kLine > 1e-5) {
-      let vC = 60;
-      for (let it = 0; it < 4; it++) {
-        const df = 0.5 * 1.225 * AI_REF_AERO_AREA * vC * vC;
-        const gripScale = (1.0 + Math.min(0.85, df / 9500)) * AI_REF_COMPOUND;
-        vC = Math.sqrt(LAT_GRIP_ACCEL_BASE * gripScale / kLine);
-      }
-      s.lineVRef = Math.min(vC, AI_V_CAP);
+      s.lineVRef = Math.min(carCornerSpeedLimit(kLine, AI_REF_COMPOUND, 8), AI_V_CAP);
     } else {
       s.lineVRef = AI_V_CAP;
     }
@@ -1528,6 +1525,9 @@ function loadCircuit(circuitKey) {
     s.kappa = Math.abs(s.curvature) / (12 * metersPerSample);
   }
 
+  // Kerbs and sausage kerbs first: the racing line needs these flags to stay away from
+  // the sausage kerbs on the inside of tight corners.
+  markKerbsAndSausages(trackSamples);
   computeRacingLine(trackSamples, metersPerSample);
 
   // Move the start/finish line to the end of the main straight and rotate the sample ring
@@ -2650,7 +2650,7 @@ function stepAiPhysics(dt) {
     const kPath = trackSamples[(nearest.index + leadSamples) % TRACK_SAMPLES].lineKappaSigned;
     const kappaCmd = kPath + kpFollow * eLat - kdFollow * psiErr;
     const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1));
-    let targetSteer = steerForCurvature(kappaCmd, speedMs, (COMPOUND_GRIP[ai.compound] || 1.0), ai.wingLevel);
+    let targetSteer = steerForCurvature(kappaCmd, speedMs, (COMPOUND_GRIP[ai.compound] || 1.0), ai.wingLevel, ai.axPrev || 0);
     targetSteer = THREE.MathUtils.clamp(targetSteer, -maxSteerRad, maxSteerRad);
     ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 13);
 
@@ -2830,7 +2830,7 @@ const car = {
   drsGapSec: null, drsCarAhead: null,
   ersBattery: 100, ersActive: false, ersDeployRate: 20, ersHarvestRate: 35,
   compound: 'soft', steerLockScale: 1.0, trailBrakeAssist: 0.85, wingLevel: 8, suspStiffness: 100,
-  downforceN: 0, wheelSpinRot: 0,
+  downforceN: 0, wheelSpinRot: 0, wheelSpin: 0, shiftTimer: 0, axPrev: 0, ayPrev: 0, lockupF: false, lockupR: false,
   damageHealth: 100,
   engineAlive: true,
   engineStalled: false,
@@ -3605,6 +3605,7 @@ function startChampionshipRaceFromQuali() {
   car.vx = 0; car.vz = 0; car.yawRate = 0;
   car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100;
+  car.shiftTimer = 0; car.wheelSpin = 0; car.axPrev = 0; car.ayPrev = 0; car.lockupF = false; car.lockupR = false;
   car.lapStartTime = performance.now();
   car.passedHalfway = false;
   car.crossedStart = false;
@@ -3680,9 +3681,94 @@ function triggerChequeredFlag() {
 
 // --- SHARED VEHICLE PHYSICS (PLAYER + AI USE THE SAME MODEL) ---
 const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
-const LAT_GRIP_ACCEL_BASE = (17500 + 18500 * 1.1) * 0.891 / 1250; // m/s^2 at grip multiplier 1.0
+
+// Car parameters for the two-axle dynamics model.
+// Load moves with acceleration (brake dive, squat, roll), tyre grip falls as wheel load rises,
+// and brakes and drive share the tyre grip with cornering.
+const CAR_PHYS = {
+  g: 9.81,
+  mu: 2.6,              // peak tyre grip at nominal load (slick; arcade-high for GT3)
+  loadSens: 0.14,       // grip falls as wheel load rises
+  rollFront: 0.55,      // share of roll load transfer on the front axle
+  aeroFront: 0.42,      // share of downforce on the front axle
+  cgHeight: 0.30,       // height of the centre of gravity (m) for the load transfer
+  rearGrip: 1.12,       // wider rear tyres: extra rear grip that keeps the car stable
+  brakeMax: 28000,      // brake force at full pedal (N)
+  brakeFrontBias: 0.04, // extra front share on top of the load split
+  driveEff: 0.92,
+  wheelR: 0.355,
+  handbrakeRearLat: 0.4,
+  // Engine (crank torque, Nm) and a 6-speed sequential gearbox (total ratio incl. final drive)
+  torquePeak: 640, torquePeakRpm: 5200, torqueSpan: 4200, torqueFloor: 0.6,
+  ersTorque: 130,
+  idleRpm: 1200, redlineRpm: 8600,
+  shiftUpRpm: 8100, shiftDownRpm: 5000, shiftCut: 0.10,
+  ratios: [0, 13.2, 9.6, 7.4, 5.95, 4.85, 3.47],
+  rollResist: 16
+};
+
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 1.08, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+const AI_TUNE = { cornerGrip: 1.12, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+
+function engineTorqueAt(rpm) {
+  const x = (rpm - CAR_PHYS.torquePeakRpm) / CAR_PHYS.torqueSpan;
+  return CAR_PHYS.torquePeak * Math.max(CAR_PHYS.torqueFloor, 1 - 0.30 * x * x);
+}
+
+// Peak grip force (N) each axle can make at speed v, with longitudinal accel ax (m/s^2,
+// positive forward) and lateral accel ay (m/s^2). compoundGrip and wingLevel select the setup.
+function carGripLimits(v, ax, ay, compoundGrip, wingLevel, drsActive) {
+  const P = CAR_PHYS;
+  const m = 1250, g = P.g;
+  const L = 2.75, cgF = 1.34, cgR = 1.41, h = P.cgHeight, tw = 1.96;
+  const aeroArea = 1.85 + (wingLevel || 8) * 0.32;
+  const downforceN = 0.5 * 1.225 * aeroArea * (drsActive ? 0.65 : 1.0) * v * v;
+  const dLong = m * ax * h / L;               // forward accel moves load to the rear
+  const FzF = Math.max(0.1 * m * g, m * g * cgR / L - dLong + downforceN * P.aeroFront);
+  const FzR = Math.max(0.1 * m * g, m * g * cgF / L + dLong + downforceN * (1 - P.aeroFront));
+  const dLat = Math.abs(m * ay * h / tw);
+  const grip = compoundGrip === undefined ? 1.0 : compoundGrip;
+  const capOf = (Fz, nominal, dLatShare) => {
+    const half = Fz * 0.5;
+    let lo = half - dLatShare;
+    if (lo < 0.08 * Fz) lo = 0.08 * Fz;
+    const hi = Fz - lo;
+    const muOf = (FzW) => P.mu * Math.pow(Math.max(0.25, FzW / nominal), -P.loadSens);
+    return (muOf(lo) * lo + muOf(hi) * hi) * grip;
+  };
+  const nominalF = m * g * cgR / L * 0.5;
+  const nominalR = m * g * cgF / L * 0.5;
+  const capF = capOf(FzF, nominalF, dLat * P.rollFront);
+  const capR = capOf(FzR, nominalR, dLat * (1 - P.rollFront)) * P.rearGrip;
+  return { FzF, FzR, capF, capR, downforceN };
+}
+
+// Highest cornering speed (m/s) the car can hold for a racing-line curvature kappa (1/m).
+function carCornerSpeedLimit(kappa, compoundGrip, wingLevel) {
+  let v = 40;
+  for (let i = 0; i < 6; i++) {
+    const ay = v * v * kappa;
+    const caps = carGripLimits(v, 0, ay, compoundGrip, wingLevel, false);
+    const aMax = (caps.capF + caps.capR) / 1250;
+    v = Math.sqrt(Math.max(1, aMax) / Math.max(1e-5, kappa));
+  }
+  return v;
+}
+
+// Full-braking deceleration (m/s^2) at speed v with the reference setup (soft tyres, wing 8).
+function carBrakeDecel(v) {
+  const P = CAR_PHYS;
+  let a = 15;
+  for (let i = 0; i < 5; i++) {
+    const caps = carGripLimits(v, -a, 0, 1.08, 8, false);
+    const shareF = THREE.MathUtils.clamp(caps.capF / Math.max(1, caps.capF + caps.capR) + P.brakeFrontBias, 0.55, 0.88);
+    const bF = Math.min(caps.capF, P.brakeMax * shareF);
+    const bR = Math.min(caps.capR, P.brakeMax * (1 - shareF));
+    const drag = 0.5 * 1.225 * (0.62 + 8 * 0.036) * v * v;
+    a = Math.max(1, (bF + bR - drag - P.rollResist * v) / 1250);
+  }
+  return a;
+}
 
 // --- SURFACES, AIRBORNE MOTION AND SAUSAGE KERBS ---
 // Sand (inside of sharp corners, behind the kerb) removes most of the tyre grip.
@@ -3776,52 +3862,130 @@ function checkSausageKerb(c, sample, latOff, speedMs, dt, isPlayer) {
   hitSausageKerb(c, sample, latOff, speedMs, isPlayer);
 }
 
-function carGripState(c, speedMs) {
-  const drsDownforceMultiplier = c.drsActive ? 0.65 : 1.0;
-  const aeroBase = (1.85 + c.wingLevel * 0.32) * drsDownforceMultiplier;
-  const downforceN = 0.5 * 1.225 * aeroBase * speedMs * speedMs;
-  const compoundGrip = COMPOUND_GRIP[c.compound] || 1.0;
-  const downforceGripScale = 1.0 + Math.min(0.85, downforceN / 9500);
-  return { downforceN, downforceGripScale, totalGripMult: compoundGrip * downforceGripScale };
-}
-
 // Integrates one physics step from throttle/brake/steer/handbrake/DRS/ERS state.
-// Mutates c.x, c.z, c.yaw, c.vx, c.vz, c.yawRate. Returns telemetry.
+// Runs the engine, the gearbox and the tyre forces. Mutates c.x, c.z, c.yaw, c.vx, c.vz,
+// c.yawRate, c.gear and c.rpm. Returns telemetry.
 function stepCarDynamics(c, dt) {
+  const P = CAR_PHYS;
   const sinY = Math.sin(c.yaw);
   const cosY = Math.cos(c.yaw);
   const speedMs = Math.hypot(c.vx, c.vz);
   const vLong = c.vx * sinY + c.vz * cosY;
   const vLat  = c.vx * cosY - c.vz * sinY;
-
-  const grip = carGripState(c, speedMs);
-  c.downforceN = grip.downforceN;
   const airborne = (c.airY || 0) > 0.03;
   const surfaceGrip = c.surfaceGrip === undefined ? 1.0 : c.surfaceGrip;
-  const onSandNow = surfaceGrip < 1;
-  const tireMult = grip.totalGripMult * surfaceGrip * (airborne ? AIR_GRIP : 1.0);
-  const driveMult = airborne ? 0 : (onSandNow ? 0.45 : 1.0);
-  const brakeMult = airborne ? 0 : (onSandNow ? 0.5 : 1.0);
 
-  const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
-  const dragForce = 0.5 * 1.225 * (0.68 + c.wingLevel * 0.04) * drsDragMultiplier * vLong * Math.abs(vLong);
-  const drsMomentumPush = (c.drsActive && speedMs > 38 && c.throttle > 0.8) ? 1800 : 0;
-  const ersPush = (c.ersActive && c.throttle > 0.1 && c.ersBattery > 0) ? 7600 : 0;
-  const basePower = (c.engineAlive === false) ? 0 : (0.35 + 0.65 * ((c.damageHealth === undefined ? 100 : c.damageHealth) / 100));
-  const driveForce = (c.throttle * 12800 + drsMomentumPush + ersPush) * basePower * driveMult;
-  const brakeForce = c.brake * 22000 * Math.min(1.45, grip.downforceGripScale) * brakeMult;
+  // ---------- Engine and automatic gearbox ----------
+  // Gear and rpm follow the driven wheels. The box shifts up near the redline and down when
+  // the next lower gear becomes too slow for the corner.
+  let ratio = P.ratios[1];
+  let shifting = false;
+  let rpmNow = c.rpm || P.idleRpm;
+  if (c.engineAlive === false) {
+    c.gear = 0;
+    c.rpm = THREE.MathUtils.lerp(c.rpm || 0, 0, Math.min(1, dt * 6));
+    c.shiftTimer = 0;
+    c.wheelSpin = 0;
+  } else {
+    let gear = c.gear;
+    if (!gear || gear < 1 || gear > 6) gear = 1;
+    const spin = c.wheelSpin || 0;
+    const wheelSpeed = Math.abs(vLong) * (1 + spin) + spin * 10;
+    const rpmAt = (g) => wheelSpeed / P.wheelR * P.ratios[g] * 60 / (2 * Math.PI);
+    c.shiftTimer = Math.max(0, (c.shiftTimer || 0) - dt);
+    if (c.shiftTimer <= 0 && !airborne) {
+      if (gear < 6 && rpmAt(gear) > P.shiftUpRpm && c.throttle > 0.1 && vLong > 0) {
+        gear += 1;
+        c.shiftTimer = P.shiftCut;
+      } else if (gear > 1 && rpmAt(gear - 1) < P.shiftDownRpm) {
+        gear -= 1;
+        c.shiftTimer = P.shiftCut * 0.6;
+      }
+    }
+    c.gear = gear;
+    ratio = P.ratios[gear];
+    shifting = c.shiftTimer > 0;
+    rpmNow = THREE.MathUtils.clamp(rpmAt(gear), P.idleRpm, P.redlineRpm);
+    c.rpm = THREE.MathUtils.lerp(c.rpm || P.idleRpm, rpmNow, Math.min(1, dt * 14));
+  }
 
+  // ---------- Axle loads and peak grip ----------
+  const caps = carGripLimits(speedMs, c.axPrev || 0, c.ayPrev || 0, COMPOUND_GRIP[c.compound] || 1.0, c.wingLevel, c.drsActive);
+  c.downforceN = caps.downforceN;
+  const tyreMult = surfaceGrip * (airborne ? AIR_GRIP : 1.0);
+  const capF = caps.capF * tyreMult;
+  const capR = caps.capR * tyreMult;
+
+  // ---------- Tyre slip angles: lateral demand comes first ----------
   const denom = Math.max(Math.abs(vLong), 2.5);
   const slipAngleF = Math.atan2(vLat + c.cgFront * c.yawRate, denom) - c.steerAngle;
   const slipAngleR = Math.atan2(vLat - c.cgRear  * c.yawRate, denom);
-  const fLatF = -Math.sin(1.3 * Math.atan(9.5 * slipAngleF)) * 17500 * tireMult;
-  const fLatR = -Math.sin(1.3 * Math.atan(9.8 * slipAngleR)) * 18500 * tireMult * (c.handbrake ? 0.35 : 1.1);
+  const shapeF = Math.sin(1.3 * Math.atan(9.5 * slipAngleF));
+  const shapeR = Math.sin(1.3 * Math.atan(9.8 * slipAngleR));
+  const latCapR = capR * (c.handbrake ? P.handbrakeRearLat : 1.0);
+  const fLatFd = -shapeF * capF;
+  const fLatRd = -shapeR * latCapR;
 
-  const brakeVecLong = speedMs > 0.3 ? -(vLong / speedMs) * brakeForce : 0;
-  const brakeVecLat  = speedMs > 0.3 ? -(vLat  / speedMs) * brakeForce * 1.3 : 0;
+  // ---------- Drive force at the rear axle: engine torque + ERS torque through the gears ----------
+  const basePower = (c.engineAlive === false) ? 0 : (0.35 + 0.65 * ((c.damageHealth === undefined ? 100 : c.damageHealth) / 100));
+  let engineT = 0;
+  if (c.engineAlive !== false && c.throttle > 0.02) {
+    engineT = engineTorqueAt(c.rpm) * c.throttle * basePower;
+    if (shifting) engineT *= 0.35;                                    // torque cut during the shift
+    if (c.rpm > P.redlineRpm - 80) engineT *= 0.2;                    // rev limiter
+  }
+  const ersT = (c.ersActive && c.throttle > 0.1 && c.ersBattery > 0) ? P.ersTorque : 0;
+  const driveReq = airborne ? 0 : (engineT + ersT) * ratio * P.driveEff / P.wheelR;
+  // Engine braking with the throttle closed
+  let engBrake = 0;
+  if (c.engineAlive !== false && c.throttle < 0.05 && Math.abs(vLong) > 1 && !airborne) {
+    engBrake = Math.sign(vLong) * Math.min(1600, engineTorqueAt(Math.max(P.idleRpm, c.rpm)) * 0.20 * ratio * P.driveEff / P.wheelR);
+  }
 
-  const totalLongForce = driveForce + brakeVecLong - dragForce - vLong * 20;
-  const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR + brakeVecLat;
+  // ---------- Brakes: split between the axles by their grip, slightly front biased ----------
+  const brakeDir = (!airborne && Math.abs(vLong) > 0.3) ? -Math.sign(vLong) : 0;
+  const shareF = THREE.MathUtils.clamp(capF / Math.max(1, capF + capR) + P.brakeFrontBias, 0.55, 0.88);
+  const brakeReqF = c.brake * P.brakeMax * shareF * brakeDir;
+  let brakeReqR = c.brake * P.brakeMax * (1 - shareF) * brakeDir;
+  if (c.handbrake && !airborne) brakeReqR += capR * 0.75 * (brakeDir || -Math.sign(vLong || 1));
+
+  // ---------- Grip is shared: cornering takes its part first, brake and drive get the rest ----------
+  const latAvailF = Math.sqrt(Math.max(0, capF * capF - fLatFd * fLatFd));
+  const latAvailR = Math.sqrt(Math.max(0, capR * capR - fLatRd * fLatRd));
+
+  let fLongF, fLatF = fLatFd, lockupF = false;
+  if (Math.abs(brakeReqF) > latAvailF * 1.12 + 250 && !airborne) {
+    lockupF = true;                                  // front wheels lock: steering grip is lost
+    fLongF = Math.sign(brakeReqF) * capF * 0.84;
+    fLatF = fLatFd * 0.5;
+  } else {
+    fLongF = Math.max(-latAvailF, Math.min(latAvailF, brakeReqF));
+  }
+
+  let fLongR, fLatR = fLatRd, lockupR = false, wheelSpinNow = false;
+  if (Math.abs(brakeReqR) > latAvailR * 1.12 + 250 && !airborne) {
+    lockupR = true;                                  // rear wheels lock under the handbrake
+    fLongR = Math.sign(brakeReqR) * capR * 0.84;
+    fLatR = fLatRd * 0.35;
+  } else {
+    let driveForce = driveReq;
+    if (driveReq > latAvailR + 1 && driveReq > 400) {
+      wheelSpinNow = true;                           // power wheelspin: drive is clipped at the grip left
+      driveForce = latAvailR * 0.97;
+    }
+    const rearBrake = Math.max(-latAvailR, Math.min(latAvailR, brakeReqR));
+    fLongR = driveForce + rearBrake;
+  }
+  // Wheelspin amount for rpm and sound (the rear wheels turn faster than the car).
+  const spinExcess = wheelSpinNow ? driveReq / Math.max(1, latAvailR) : 0;
+  const spinTarget = wheelSpinNow ? Math.min(0.55, 0.1 + 0.3 * (spinExcess - 1)) : 0;
+  c.wheelSpin = (c.wheelSpin || 0) + (spinTarget - (c.wheelSpin || 0)) * Math.min(1, dt * 5);
+
+  // ---------- Sum of forces ----------
+  const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
+  const dragForce = 0.5 * 1.225 * (0.62 + c.wingLevel * 0.036) * drsDragMultiplier * vLong * Math.abs(vLong);
+  const totalLongForce = fLongF + fLongR - engBrake - dragForce - vLong * P.rollResist;
+  const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR;
 
   const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
   const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 2600) / c.inertia;
@@ -3843,12 +4007,27 @@ function stepCarDynamics(c, dt) {
     c.vx = THREE.MathUtils.lerp(c.vx, Math.sin(c.yaw) * speedMs * forwardSign, align);
     c.vz = THREE.MathUtils.lerp(c.vz, Math.cos(c.yaw) * speedMs * forwardSign, align);
   }
+  // Brakes bring the car to a clean stop instead of creeping.
+  if (Math.abs(vLong) < 0.4 && c.brake > 0.05 && c.throttle < 0.05) {
+    c.vx *= 0.8;
+    c.vz *= 0.8;
+  }
 
   c.x += c.vx * dt;
   c.z += c.vz * dt;
   c.yaw += c.yawRate * dt;
 
-  return { speedMs, vLong, vLat, slipAngleF, slipAngleR, downforceN: grip.downforceN };
+  // Store the accelerations for the load transfer of the next step.
+  const vLongNew = c.vx * sinY + c.vz * cosY;
+  const axNow = THREE.MathUtils.clamp((vLongNew - vLong) / Math.max(dt, 1e-4), -45, 25);
+  const ayNow = THREE.MathUtils.clamp(vLong * c.yawRate, -60, 60);
+  const kAcc = Math.min(1, dt * 9);
+  c.axPrev = (c.axPrev || 0) + (axNow - (c.axPrev || 0)) * kAcc;
+  c.ayPrev = (c.ayPrev || 0) + (ayNow - (c.ayPrev || 0)) * kAcc;
+  c.lockupF = lockupF;
+  c.lockupR = lockupR;
+
+  return { speedMs, vLong, vLat, slipAngleF, slipAngleR, downforceN: caps.downforceN, lockupF, lockupR, wheelSpin: wheelSpinNow };
 }
 
 function stepPlayerPhysics(dt) {
@@ -3897,14 +4076,7 @@ function stepPlayerPhysics(dt) {
   const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1)) * car.steerLockScale;
   car.steerAngle = THREE.MathUtils.lerp(car.steerAngle, steerInput * maxSteerRad, dt * 14);
 
-  if (!car.engineAlive) {
-    car.rpm = THREE.MathUtils.lerp(car.rpm, 0, dt * 6);
-    car.gear = 0;
-  } else {
-    const rpmTarget = 1200 + (speedMs / 70) * 7200 + car.throttle * 500;
-    car.rpm = THREE.MathUtils.clamp(rpmTarget, car.idleRpm, car.redlineRpm);
-    car.gear = speedMs < 12 ? 1 : speedMs < 24 ? 2 : speedMs < 38 ? 3 : speedMs < 52 ? 4 : speedMs < 66 ? 5 : 6;
-  }
+  // Gear and rpm now come from the engine and gearbox inside stepCarDynamics(car, dt).
 
   // Sand under the car removes tyre grip. Set it before the physics step.
   const relPre = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
@@ -4412,6 +4584,7 @@ function beginRaceStart() {
   car.vx = 0; car.vz = 0; car.yawRate = 0;
   car.throttle = 0; car.brake = 1.0; car.gear = 1;
   car.drsActive = false; car.ersActive = false;
+  car.shiftTimer = 0; car.wheelSpin = 0; car.axPrev = 0; car.ayPrev = 0; car.lockupF = false; car.lockupR = false;
   aiCars.forEach(ai => {
     ai.holdTime = 0.14 + Math.random() * 0.38;
     ai.vx = 0; ai.vz = 0; ai.yawRate = 0; ai.throttle = 0;
@@ -4516,6 +4689,7 @@ function triggerPitRepairWithFreeze() {
   car.throttle = 0;
   car.brake = 1.0;
   car.gear = 1;
+  car.shiftTimer = 0; car.wheelSpin = 0; car.axPrev = 0; car.ayPrev = 0;
   car.drsActive = false;
 
   car.damageHealth = 100;
@@ -4684,6 +4858,7 @@ function resetCarToStart() {
   car.vx = 0; car.vz = 0; car.yawRate = 0;
   car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100; car.drsGapSec = null;
+  car.shiftTimer = 0; car.wheelSpin = 0; car.axPrev = 0; car.ayPrev = 0; car.lockupF = false; car.lockupR = false;
   car.lapStartTime = performance.now();
   car.passedHalfway = false;
   car.crossedStart = false;
