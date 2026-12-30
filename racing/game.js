@@ -163,6 +163,7 @@ let trackSamples = [];
 let totalTrackLength = 1;
 let minX = 0, maxX = 1, minZ = 0, maxZ = 1;
 let isMenuOpen = true;
+let startGantryLights = [];
 
 // Championship Race Mode State
 let targetRaceLaps = 3;
@@ -1828,6 +1829,26 @@ function loadCircuit(circuitKey) {
     new THREE.MeshStandardMaterial({ color: 0x0f172a })
   );
   topBar.position.set(0, 7.2, 0);
+
+  // Start lights: a black housing with five red lamps that face the grid.
+  const lightHousing = new THREE.Mesh(
+    new THREE.BoxGeometry(6.6, 1.15, 0.55),
+    new THREE.MeshStandardMaterial({ color: 0x05070c, roughness: 0.6 })
+  );
+  lightHousing.position.set(0, 7.2, -0.85);
+  gantry.add(lightHousing);
+  startGantryLights = [];
+  for (let li = 0; li < 5; li++) {
+    const lamp = new THREE.Mesh(
+      new THREE.CircleGeometry(0.36, 20),
+      new THREE.MeshBasicMaterial({ color: 0x2a0507 })
+    );
+    lamp.position.set((li - 2) * 1.2, 7.2, -1.14);
+    lamp.rotation.y = Math.PI;
+    gantry.add(lamp);
+    startGantryLights.push(lamp);
+  }
+
   const startLine = new THREE.Mesh(
     new THREE.PlaneGeometry(sfHalfW * 2, 2.2),
     new THREE.MeshBasicMaterial({ color: 0xffffff })
@@ -2360,7 +2381,8 @@ function spawnAiGrid(count, customGridOrder = null) {
       ersCooldown: Math.random() * 2.0,
       bestLapMs: null,
       lapStartTime: performance.now(),
-      airY: 0, airVY: 0, surfaceGrip: 1.0, sausageCooldown: 0
+      airY: 0, airVY: 0, surfaceGrip: 1.0, sausageCooldown: 0,
+      holdTime: 0
     });
     const ai = aiCars[aiCars.length - 1];
     const pace = 0.98 + (i / Math.max(1, count)) * 0.08;
@@ -2421,6 +2443,13 @@ function stepAiPhysics(dt) {
   });
 
   aiCars.forEach((ai) => {
+    // Start procedure: an AI car waits out its reaction time after lights out.
+    if (ai.holdTime > 0) {
+      ai.holdTime = Math.max(0, ai.holdTime - dt);
+      ai.vx = 0; ai.vz = 0; ai.yawRate = 0;
+      return;
+    }
+
     const nearest = ai._near;
     ai.progressT = nearest.sample.t;
 
@@ -3468,6 +3497,7 @@ function startChampionshipRaceFromQuali() {
   raceStartTime = performance.now();
   car.lapStartTime = raceStartTime;
   document.getElementById('lapCountDisplay').textContent = `1 / ${targetRaceLaps}`;
+  beginRaceStart();
 }
 
 function triggerChequeredFlag() {
@@ -3478,6 +3508,7 @@ function triggerChequeredFlag() {
 
   if (isRaceFinished) return;
   isRaceFinished = true;
+  cancelRaceStart();
 
   const totalMs = performance.now() - raceStartTime;
   const tm = Math.floor(totalMs / 60000);
@@ -4068,7 +4099,7 @@ function updateVisualsAndHUD(dt) {
     }
   }
 
-  const curMs = performance.now() - car.lapStartTime;
+  const curMs = (raceStartState === 'grid') ? 0 : performance.now() - car.lapStartTime;
   const m = Math.floor(curMs / 60000);
   const s = Math.floor((curMs % 60000) / 1000);
   const mil = Math.floor(curMs % 1000);
@@ -4193,6 +4224,132 @@ function formatLapTimeShort(ms) {
   const s = Math.floor((ms % 60000) / 1000);
   const mil = Math.floor((ms % 1000) / 100);
   return `${m}:${String(s).padStart(2, '0')}.${mil}`;
+}
+
+// --- RACE START PROCEDURE: FIVE RED LIGHTS, THEN LIGHTS OUT ---
+// The lights come on one by one on the gantry. When they go out, the race starts.
+// Gas held when the lights go out is a jump start: the car is held for a short time.
+const START_LIGHT_STEP = 0.65; // seconds between each red light
+const START_JUMP_HOLD = 1.5;   // seconds the player is held for a jump start
+let raceStartState = 'none';   // 'none' | 'grid' | 'out'
+let raceStartTimer = 0;
+let raceStartHold = 1.0;       // random pause after the fifth light
+let raceStartLightsOn = 0;
+let raceStartPenalty = 0;
+let raceStartJump = false;
+
+function setGantryLights(onCount) {
+  startGantryLights.forEach((lamp, i) => {
+    lamp.material.color.setHex(i < onCount ? 0xff2233 : 0x2a0507);
+  });
+}
+
+function setStartLightsUI(onCount, text, mode) {
+  const wrap = document.getElementById('startLights');
+  if (!wrap) return;
+  wrap.classList.remove('hidden', 'go', 'jump');
+  if (mode === 'go') wrap.classList.add('go');
+  else if (mode === 'jump') wrap.classList.add('jump');
+  wrap.querySelectorAll('.start-light').forEach((el, i) => el.classList.toggle('on', i < onCount));
+  const txt = document.getElementById('startLightsText');
+  if (txt) txt.textContent = text;
+}
+
+function hideStartLightsUI() {
+  const wrap = document.getElementById('startLights');
+  if (wrap) wrap.classList.add('hidden');
+}
+
+function beginRaceStart() {
+  raceStartState = 'grid';
+  raceStartTimer = 0;
+  raceStartLightsOn = 0;
+  raceStartHold = 0.5 + Math.random() * 1.1;
+  raceStartPenalty = 0;
+  raceStartJump = false;
+  car.vx = 0; car.vz = 0; car.yawRate = 0;
+  car.throttle = 0; car.brake = 1.0; car.gear = 1;
+  car.drsActive = false; car.ersActive = false;
+  aiCars.forEach(ai => {
+    ai.holdTime = 0.14 + Math.random() * 0.38;
+    ai.vx = 0; ai.vz = 0; ai.yawRate = 0; ai.throttle = 0;
+  });
+  setGantryLights(0);
+  setStartLightsUI(0, 'GET READY', null);
+}
+
+function cancelRaceStart() {
+  raceStartState = 'none';
+  raceStartTimer = 0;
+  raceStartLightsOn = 0;
+  raceStartPenalty = 0;
+  raceStartJump = false;
+  setGantryLights(0);
+  hideStartLightsUI();
+}
+
+function updateRaceStart(dt) {
+  const wantThrottle = (keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0;
+  car.throttle = THREE.MathUtils.lerp(car.throttle, wantThrottle, dt * 12);
+
+  if (raceStartState === 'grid') {
+    car.vx = 0; car.vz = 0; car.yawRate = 0;
+    car.rpm = THREE.MathUtils.lerp(car.rpm, 1300 + car.throttle * 5200, dt * 7);
+    raceStartTimer += dt;
+
+    const due = Math.min(5, Math.floor(raceStartTimer / START_LIGHT_STEP) + 1);
+    while (raceStartLightsOn < due) {
+      raceStartLightsOn += 1;
+      setGantryLights(raceStartLightsOn);
+      playBeep(520, 0.12, 0.12, 'square');
+    }
+
+    const lightsOutAt = 5 * START_LIGHT_STEP + raceStartHold;
+    if (raceStartTimer >= lightsOutAt) {
+      // Lights out: the race clock starts now.
+      const now = performance.now();
+      raceStartTime = now;
+      car.lapStartTime = now;
+      aiCars.forEach(ai => { ai.lapStartTime = now; });
+      raceStartJump = wantThrottle === 1;
+      raceStartPenalty = raceStartJump ? START_JUMP_HOLD : 0;
+      raceStartState = 'out';
+      raceStartTimer = 0;
+      car.brake = 0;
+      setGantryLights(0);
+      playBeep(880, 0.3, 0.16, 'triangle');
+      setStartLightsUI(0, raceStartJump ? `JUMP START · HOLD ${START_JUMP_HOLD.toFixed(1)}s` : 'GO!', raceStartJump ? 'jump' : 'go');
+    } else if (wantThrottle === 1 && raceStartLightsOn > 0) {
+      setStartLightsUI(raceStartLightsOn, 'JUMP START · RELEASE GAS', 'jump');
+    } else {
+      setStartLightsUI(raceStartLightsOn, raceStartLightsOn < 5 ? 'GET READY' : 'HOLD · LIGHTS OUT SOON', null);
+    }
+    return;
+  }
+
+  // 'out': the lights are off. A jump start holds the player for a short time.
+  raceStartTimer += dt;
+  if (raceStartPenalty > 0) {
+    raceStartPenalty = Math.max(0, raceStartPenalty - dt);
+    car.vx = 0; car.vz = 0; car.yawRate = 0; car.throttle = 0;
+    if (raceStartPenalty > 0) {
+      setStartLightsUI(0, `JUMP START · HOLD ${raceStartPenalty.toFixed(1)}s`, 'jump');
+    } else {
+      raceStartJump = false;
+      setStartLightsUI(0, 'GO!', 'go');
+    }
+  } else {
+    stepPlayerPhysics(dt * 0.5);
+    stepPlayerPhysics(dt * 0.5);
+  }
+  stepAiPhysics(dt * 0.5);
+  stepAiPhysics(dt * 0.5);
+
+  if (raceStartTimer >= 0.9) {
+    raceStartState = 'none';
+    raceStartPenalty = 0;
+    hideStartLightsUI();
+  }
 }
 
 // --- 8. MENU & UI ACTION HANDLERS ---
@@ -4339,6 +4496,12 @@ function startConfiguredRaceSession() {
 
   const resumeBtn = document.getElementById('resumeRaceBtn');
   if (resumeBtn) resumeBtn.classList.remove('hidden');
+
+  if (sessionPhase === 'race') {
+    beginRaceStart();
+  } else {
+    cancelRaceStart();
+  }
 }
 
 function toggleRacingLine(forceVal) {
@@ -4504,6 +4667,8 @@ function animate(now) {
 
       stepAiPhysics(dt * 0.5);
       stepAiPhysics(dt * 0.5);
+    } else if (raceStartState !== 'none') {
+      updateRaceStart(dt);
     } else {
       stepPlayerPhysics(dt * 0.5);
       stepPlayerPhysics(dt * 0.5);
