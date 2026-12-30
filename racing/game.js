@@ -1520,7 +1520,13 @@ function loadCircuit(circuitKey) {
   // Per-sample track width (variable on circuits with a width profile) and wall offset
   for (let i = 0; i < TRACK_SAMPLES; i++) {
     const s = trackSamples[i];
-    s.halfW = circuitHalfWidthAt(spec, s.t);
+    if (spec.widthProfile && spec.widthProfile.length) {
+      s.halfW = circuitHalfWidthAt(spec, s.t);
+    } else {
+      // Other circuits: narrow in corners, wide on straights (like Solaris).
+      const c = Math.abs(s.curvature);
+      s.halfW = c > 0.22 ? 6.0 : (c > 0.10 ? 8.0 : 13.0);
+    }
     const runoff = Math.abs(s.curvature) > 0.22 ? 2.8 : 9.0;
     s.wallOff = s.halfW + runoff;
     s.kappa = Math.abs(s.curvature) / (12 * metersPerSample);
