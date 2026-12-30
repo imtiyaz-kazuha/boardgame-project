@@ -1911,7 +1911,7 @@ function loadCircuit(circuitKey) {
 }
 
 // --- 4. 3D HIGH-FIDELITY SCULPTED GT3 CAR FACTORY ---
-function createGT3CarModel(hexColor) {
+function createProceduralGT3CarModel(hexColor) {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
@@ -2188,7 +2188,91 @@ function createGT3CarModel(hexColor) {
   return { root, bodyPivot, mainHull, cockpit, splitter, rearWingFlap, brakeLightMat, wheels, paintMat, hexColor };
 }
 
-const playerVisual = createGT3CarModel(0xe11d48);
+// --- 4b. GLTF (collect-cars Hypercar) model factory ---
+let carModelTemplate = null;
+let carModelLoadPromise = null;
+function loadCarModelTemplate() {
+  if (carModelLoadPromise) return carModelLoadPromise;
+  carModelLoadPromise = new Promise((resolve) => {
+    if (typeof THREE === 'undefined' || typeof THREE.GLTFLoader === 'undefined') { resolve(null); return; }
+    const loader = new THREE.GLTFLoader();
+    if (typeof THREE.DRACOLoader !== 'undefined') {
+      const draco = new THREE.DRACOLoader();
+      draco.setDecoderPath('https://www.gstatic.com/draco/v1/decoders/');
+      loader.setDRACOLoader(draco);
+    }
+    loader.load(
+      'https://raw.githubusercontent.com/drcollect/collect-cars/main/models/hypercar.glb',
+      (gltf) => { carModelTemplate = gltf.scene; resolve(carModelTemplate); },
+      undefined,
+      (err) => { console.warn('Car model load failed', err); resolve(null); }
+    );
+  });
+  return carModelLoadPromise;
+}
+
+function createGT3CarModel(hexColor) {
+  if (!carModelTemplate) return createProceduralGT3CarModel(hexColor);
+  const clone = carModelTemplate.clone(true);
+  clone.traverse((o) => {
+    if (o.isMesh && o.material) {
+      if (Array.isArray(o.material)) o.material = o.material.map((m) => (m ? m.clone() : m));
+      else o.material = o.material.clone();
+    }
+  });
+  const carRoot = clone.getObjectByName('Collect_Hypercar') || clone;
+  carRoot.traverse((o) => {
+    if (o.isMesh && o.material) {
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => { if (m && m.name === 'Paint_SatinGraphite' && m.color) m.color.setHex(hexColor); });
+    }
+  });
+  const bodyMesh = (carRoot.getObjectByName('Hypercar_Body') || null);
+  const tailMesh = (carRoot.getObjectByName('Hypercar_TailLight') || null);
+  const wingMesh = (carRoot.getObjectByName('Hypercar_Wing') || null);
+  const cornerNames = ['FL', 'FR', 'RL', 'RR'];
+  const wheels = [];
+  cornerNames.forEach((corner) => {
+    const parts = [];
+    carRoot.children.forEach((c) => {
+      if (c && c.name && c.name.indexOf('Hypercar_Wheel_' + corner + '_') === 0) parts.push(c);
+    });
+    let cx = 0, cy = 0, cz = 0;
+    if (parts.length) {
+      parts.forEach((p) => { cx += p.position.x; cy += p.position.y; cz += p.position.z; });
+      cx /= parts.length; cy /= parts.length; cz /= parts.length;
+    }
+    const center = new THREE.Vector3(cx, cy, cz);
+    const baseYaw = (parts.length && parts[0].rotation) ? parts[0].rotation.y : 0;
+    const spinSign = (Math.abs(baseYaw) > 0.1) ? -1 : 1;
+    const steerPivot = new THREE.Group();
+    steerPivot.position.copy(center);
+    steerPivot.rotation.y = baseYaw;
+    const rollGroup = new THREE.Group();
+    parts.forEach((p) => {
+      p.position.sub(center);
+      rollGroup.add(p);
+    });
+    steerPivot.add(rollGroup);
+    carRoot.add(steerPivot);
+    wheels.push({ steerPivot, rollMesh: rollGroup, baseYaw, spinSign });
+  });
+  const wrapper = {
+    root: carRoot,
+    bodyPivot: carRoot,
+    mainHull: bodyMesh || new THREE.Group(),
+    splitter: new THREE.Group(),
+    rearWingFlap: wingMesh || new THREE.Group(),
+    brakeLightMat: (tailMesh && tailMesh.material) ? tailMesh.material : new THREE.MeshBasicMaterial({ color: 0x550000 }),
+    wheels,
+    paintMat: bodyMesh ? bodyMesh.material : null,
+    hexColor
+  };
+  scene.add(carRoot);
+  return wrapper;
+}
+
+let playerVisual = null;
 
 // Smoke System
 const smokePuffs = [];
@@ -2777,8 +2861,8 @@ function stepAiPhysics(dt) {
     }
 
     ai.visual.wheels.forEach((w, idx) => {
-      if (idx < 2) w.steerPivot.rotation.y = ai.steerAngle;
-      w.rollMesh.rotation.x = ai.wheelRot;
+      if (idx < 2) w.steerPivot.rotation.y = (w.baseYaw || 0) + ai.steerAngle;
+      w.rollMesh.rotation.x = (w.spinSign || 1) * ai.wheelRot;
     });
   });
 
@@ -3532,7 +3616,7 @@ function endQualifyingSession() {
       id: ai.id,
       name: ai.name,
       bestLapMs: ai.bestLapMs || ((totalTrackLength / 66) * 1000 / ai.paceFactor + (Math.random() * 1200)),
-      color: '#' + ai.visual.paintMat.color.getHexString()
+      color: '#' + (ai.visual.paintMat && ai.visual.paintMat.color ? ai.visual.paintMat.color.getHexString() : (ai.visual.hexColor || 0x38bdf8).toString(16).padStart(6,'0'))
     }))
   ];
 
@@ -4294,8 +4378,8 @@ function updateVisualsAndHUD(dt) {
   const vLong = car.vx * Math.sin(car.yaw) + car.vz * Math.cos(car.yaw);
   car.wheelSpinRot += (vLong / 0.35) * dt;
   playerVisual.wheels.forEach((w, idx) => {
-    if (idx < 2) w.steerPivot.rotation.y = car.steerAngle;
-    w.rollMesh.rotation.x = car.wheelSpinRot;
+    if (idx < 2) w.steerPivot.rotation.y = (w.baseYaw || 0) + car.steerAngle;
+    w.rollMesh.rotation.x = (w.spinSign || 1) * car.wheelSpinRot;
   });
 
   const forward = new THREE.Vector3(Math.sin(car.yaw), 0, Math.cos(car.yaw));
@@ -4977,12 +5061,18 @@ window.addEventListener('resize', () => {
 
 // Start Simulation & Detect Hardware Tier
 detectHardwareProfile();
-initCloudsAndFog();
-initHDRIEnvironment();
-applyGraphicsTier('auto');
-loadCircuit('solaris');
-resetCarToStart();
-spawnAiGrid(5);
+async function initGame() {
+  await loadCarModelTemplate();
+  playerVisual = createGT3CarModel(0xe11d48);
+  initCloudsAndFog();
+  initHDRIEnvironment();
+  applyGraphicsTier('auto');
+  loadCircuit('solaris');
+  resetCarToStart();
+  spawnAiGrid(5);
+  requestAnimationFrame(animate);
+}
+initGame();
 
 let lastTime = performance.now();
 function animate(now) {
@@ -5212,5 +5302,3 @@ function updateRemoteCars(dt) {
     }
   });
 }
-
-requestAnimationFrame(animate);
