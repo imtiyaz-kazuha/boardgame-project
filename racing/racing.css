@@ -821,7 +821,6 @@ kbd {
   align-items: flex-end;
 }
 .pedal-fill { width: 100%; transition: height 0.04s ease-out; }
-#hbBar { background: var(--cyan); }
 #brakeBar { background: var(--red); }
 #throttleBar { background: var(--green); }
 
