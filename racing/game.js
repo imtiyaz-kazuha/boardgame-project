@@ -2927,81 +2927,348 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
-// Audio Engine (Engine + Procedural Tyre Scrub/Screech)
-let audioCtx = null, engineOsc = null, engineGain = null, tireFilter = null, tireGain = null, audioEnabled = false;
+// Audio Engine (layered procedural engine, tyre scrub, wind, surface rumble, impacts)
+let audioCtx = null, audioEnabled = false;
+let audioMaster = null, audioNoiseBuffer = null;
+let engineNodes = null, tireNodes = null, windNodes = null, roadNodes = null, sandNodes = null, ersNodes = null;
+let audioLastGear = 0;
+
+function setAudioButton() {
+  const btn = document.getElementById('audioBtn');
+  if (btn) btn.textContent = `Sound · ${audioEnabled ? 'ON' : 'OFF'}`;
+}
+
+function makeNoiseSource() {
+  const src = audioCtx.createBufferSource();
+  src.buffer = audioNoiseBuffer;
+  src.loop = true;
+  src.start();
+  return src;
+}
+
 function initAudioIfAllowed() {
-  if (!audioCtx) {
-    try {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      engineOsc = audioCtx.createOscillator();
-      engineGain = audioCtx.createGain();
-      engineOsc.type = 'sawtooth';
-      engineOsc.connect(engineGain);
-      engineGain.connect(audioCtx.destination);
-      engineGain.gain.value = 0.08;
-      engineOsc.start();
-
-      // Procedural Tyre Scrub / Screech Synth (Filtered White Noise)
-      if (typeof audioCtx.createBuffer === 'function' && typeof audioCtx.createBufferSource === 'function' && typeof audioCtx.createBiquadFilter === 'function') {
-        const bufferSize = audioCtx.sampleRate * 2;
-        const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
-        const output = noiseBuffer.getChannelData(0);
-        for (let i = 0; i < bufferSize; i++) {
-          output[i] = Math.random() * 2 - 1;
-        }
-        const whiteNoise = audioCtx.createBufferSource();
-        whiteNoise.buffer = noiseBuffer;
-        whiteNoise.loop = true;
-
-        tireFilter = audioCtx.createBiquadFilter();
-        tireFilter.type = 'bandpass';
-        tireFilter.frequency.value = 880;
-        tireFilter.Q.value = 4.2;
-
-        tireGain = audioCtx.createGain();
-        tireGain.gain.value = 0.0;
-
-        whiteNoise.connect(tireFilter);
-        tireFilter.connect(tireGain);
-        tireGain.connect(audioCtx.destination);
-        whiteNoise.start();
-      }
-
+  if (audioCtx) {
+    if (!audioEnabled) {
       audioEnabled = true;
-      const btn = document.getElementById('audioBtn');
-      if (btn) btn.textContent = 'Sound · ON';
-    } catch (e) {
-      console.warn('AudioContext not allowed yet:', e);
+      if (audioMaster) audioMaster.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.02);
+      setAudioButton();
     }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return;
+  }
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    // 2 seconds of white noise, shared by every noise voice.
+    const len = audioCtx.sampleRate * 2;
+    audioNoiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = audioNoiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
+    audioMaster = audioCtx.createGain();
+    audioMaster.gain.value = 1.0;
+    audioMaster.connect(audioCtx.destination);
+
+    // --- Engine: stacked oscillators -> soft clip -> low-pass -> gain ---
+    const engGain = audioCtx.createGain();
+    engGain.gain.value = 0.0;
+    engGain.connect(audioMaster);
+
+    const engFilter = audioCtx.createBiquadFilter();
+    engFilter.type = 'lowpass';
+    engFilter.frequency.value = 900;
+    engFilter.Q.value = 0.9;
+    engFilter.connect(engGain);
+
+    const shaper = audioCtx.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) {
+      const x = (i / 1023) * 2 - 1;
+      curve[i] = Math.tanh(x * 2.6);
+    }
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+    shaper.connect(engFilter);
+
+    const engineMix = audioCtx.createGain();
+    engineMix.gain.value = 1.0;
+    engineMix.connect(shaper);
+
+    const makeEngOsc = (type, mult, gain, detune = 0) => {
+      const o = audioCtx.createOscillator();
+      o.type = type;
+      o.frequency.value = 60 * mult;
+      o.detune.value = detune;
+      const g = audioCtx.createGain();
+      g.gain.value = gain;
+      o.connect(g);
+      g.connect(engineMix);
+      o.start();
+      return { osc: o, gain: g, mult };
+    };
+    engineNodes = {
+      gain: engGain,
+      filter: engFilter,
+      oscs: [
+        makeEngOsc('sawtooth', 1.0, 0.50),
+        makeEngOsc('sawtooth', 2.0, 0.22, 7),
+        makeEngOsc('sawtooth', 0.5, 0.36),
+        makeEngOsc('square', 1.5, 0.14, -5)
+      ]
+    };
+
+    // ERS electric whine (quiet, only while boosting)
+    const ersGain = audioCtx.createGain();
+    ersGain.gain.value = 0;
+    ersGain.connect(audioMaster);
+    const ersOsc = audioCtx.createOscillator();
+    ersOsc.type = 'sine';
+    ersOsc.frequency.value = 1400;
+    ersOsc.connect(ersGain);
+    ersOsc.start();
+    ersNodes = { osc: ersOsc, gain: ersGain };
+
+    // --- Tyre skid screech: band-passed noise ---
+    const tireGain = audioCtx.createGain();
+    tireGain.gain.value = 0;
+    tireGain.connect(audioMaster);
+    const tireFilter = audioCtx.createBiquadFilter();
+    tireFilter.type = 'bandpass';
+    tireFilter.frequency.value = 900;
+    tireFilter.Q.value = 3.2;
+    tireFilter.connect(tireGain);
+    makeNoiseSource().connect(tireFilter);
+    tireNodes = { gain: tireGain, filter: tireFilter };
+
+    // --- Road rumble: low-passed noise that rises with speed ---
+    const roadGain = audioCtx.createGain();
+    roadGain.gain.value = 0;
+    roadGain.connect(audioMaster);
+    const roadFilter = audioCtx.createBiquadFilter();
+    roadFilter.type = 'lowpass';
+    roadFilter.frequency.value = 320;
+    roadFilter.Q.value = 0.7;
+    roadFilter.connect(roadGain);
+    makeNoiseSource().connect(roadFilter);
+    roadNodes = { gain: roadGain, filter: roadFilter };
+
+    // --- Wind: band-passed noise that rises with speed ---
+    const windGain = audioCtx.createGain();
+    windGain.gain.value = 0;
+    windGain.connect(audioMaster);
+    const windFilter = audioCtx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 900;
+    windFilter.Q.value = 0.6;
+    windFilter.connect(windGain);
+    makeNoiseSource().connect(windFilter);
+    windNodes = { gain: windGain, filter: windFilter };
+
+    // --- Sand / gravel scrub: low, gritty band-passed noise ---
+    const sandGain = audioCtx.createGain();
+    sandGain.gain.value = 0;
+    sandGain.connect(audioMaster);
+    const sandFilter = audioCtx.createBiquadFilter();
+    sandFilter.type = 'bandpass';
+    sandFilter.frequency.value = 420;
+    sandFilter.Q.value = 0.8;
+    sandFilter.connect(sandGain);
+    makeNoiseSource().connect(sandFilter);
+    sandNodes = { gain: sandGain, filter: sandFilter };
+
+    audioEnabled = true;
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    setAudioButton();
+  } catch (e) {
+    console.warn('AudioContext not allowed yet:', e);
   }
 }
 
 function toggleAudio() {
   if (!audioCtx) {
     initAudioIfAllowed();
-  } else {
-    audioEnabled = !audioEnabled;
-    if (engineGain) engineGain.gain.value = audioEnabled ? 0.08 : 0.0;
-    if (tireGain && !audioEnabled) tireGain.gain.value = 0.0;
-    document.getElementById('audioBtn').textContent = `Sound · ${audioEnabled ? 'ON' : 'OFF'}`;
+    return;
   }
+  audioEnabled = !audioEnabled;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (audioMaster) audioMaster.gain.setTargetAtTime(audioEnabled ? 1.0 : 0.0, audioCtx.currentTime, 0.02);
+  setAudioButton();
 }
 document.getElementById('audioBtn').addEventListener('click', toggleAudio);
 
-function playCrashSound(intensity) {
+// Short one-shot helpers for impacts.
+function playNoiseBurst(duration, filterType, freq, q, peakGain, attack = 0.004) {
+  if (!audioCtx || !audioEnabled || !audioNoiseBuffer) return;
+  try {
+    const now = audioCtx.currentTime;
+    const src = audioCtx.createBufferSource();
+    src.buffer = audioNoiseBuffer;
+    const f = audioCtx.createBiquadFilter();
+    f.type = filterType;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peakGain), now + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    src.connect(f);
+    f.connect(g);
+    g.connect(audioMaster);
+    src.start(now, Math.random() * 1.5);
+    src.stop(now + duration + 0.02);
+  } catch (e) {}
+}
+
+function playThump(freqHi, freqLo, duration, peakGain, type = 'sine') {
   if (!audioCtx || !audioEnabled) return;
   try {
+    const now = audioCtx.currentTime;
     const osc = audioCtx.createOscillator();
-    const noise = audioCtx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(140, audioCtx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(32, audioCtx.currentTime + 0.35);
-    noise.gain.setValueAtTime(Math.min(0.35, 0.12 + intensity * 0.2), audioCtx.currentTime);
-    noise.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.38);
-    osc.connect(noise);
-    noise.connect(audioCtx.destination);
-    osc.start();
-    osc.stop(audioCtx.currentTime + 0.4);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqHi, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqLo), now + duration);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(peakGain, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(g);
+    g.connect(audioMaster);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  } catch (e) {}
+}
+
+function playCrashSound(intensity) {
+  if (!audioCtx || !audioEnabled) return;
+  const k = THREE.MathUtils.clamp(intensity, 0.05, 1.0);
+  // Body thump, crunch, metal ring and debris rattle.
+  playThump(150 + 60 * k, 34, 0.38, 0.30 * k);
+  playNoiseBurst(0.42, 'lowpass', 700 + 500 * k, 0.8, 0.42 * k);
+  playNoiseBurst(0.22, 'bandpass', 1100 + 500 * k, 1.4, 0.30 * k);
+  playNoiseBurst(0.55, 'highpass', 2600, 0.7, 0.10 + 0.16 * k);
+}
+
+function playKerbHitSound(sf) {
+  if (!audioCtx || !audioEnabled) return;
+  const k = THREE.MathUtils.clamp(sf, 0.3, 1.4) / 1.4;
+  playThump(120, 42, 0.16, 0.26 + 0.12 * k, 'triangle');
+  playNoiseBurst(0.28, 'bandpass', 1500, 1.8, 0.26 + 0.14 * k);
+  playNoiseBurst(0.12, 'lowpass', 480, 0.7, 0.08 + 0.26 * k);
+}
+
+function playLandSound() {
+  if (!audioCtx || !audioEnabled) return;
+  playThump(95, 36, 0.20, 0.24, 'sine');
+  playNoiseBurst(0.16, 'lowpass', 500, 0.8, 0.18);
+}
+
+function playShiftPop() {
+  if (!audioCtx || !audioEnabled) return;
+  playNoiseBurst(0.07, 'bandpass', 700, 1.2, 0.16);
+  playThump(180, 90, 0.05, 0.10, 'square');
+}
+
+function playEngineStallSound() {
+  if (!audioCtx || !audioEnabled) return;
+  try {
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(45, now + 0.45);
+    const f = audioCtx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 900;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.20, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+    osc.connect(f);
+    f.connect(g);
+    g.connect(audioMaster);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  } catch (e) {}
+}
+
+function playBeep(freq, duration = 0.14, peakGain = 0.14, type = 'square') {
+  if (!audioCtx || !audioEnabled) return;
+  try {
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(peakGain, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(g);
+    g.connect(audioMaster);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  } catch (e) {}
+}
+
+// Called once per frame from updateVisualsAndHUD.
+function updateAudio(dt) {
+  if (!audioCtx || !audioEnabled || !engineNodes) return;
+  try {
+    const now = audioCtx.currentTime;
+    const active = !isMenuOpen && !isRaceFinished;
+    const speedMs = active ? Math.hypot(car.vx, car.vz) : 0;
+    const speedN = THREE.MathUtils.clamp(speedMs / 78, 0, 1);
+    const alive = active && car.engineAlive !== false;
+    const throttle = active && !isPitFreezing ? car.throttle : 0;
+    const rpm = alive ? (isPitFreezing ? 1300 : car.rpm) : 0;
+    const rpmN = THREE.MathUtils.clamp(rpm / (car.redlineRpm || 8600), 0, 1.05);
+
+    // Engine pitch: firing frequency rises with rpm.
+    const fireHz = Math.max(24, (rpm / 60) * 3.0);
+    engineNodes.oscs.forEach(o => {
+      o.osc.frequency.setTargetAtTime(fireHz * o.mult, now, 0.025);
+    });
+    const cutoff = alive ? (260 + rpmN * 2400 + throttle * 1500) : 200;
+    engineNodes.filter.frequency.setTargetAtTime(cutoff, now, 0.04);
+    // Louder under load, quieter on the overrun.
+    const engTarget = alive ? ((0.045 + throttle * 0.115) * (0.55 + 0.45 * rpmN)) : 0.0;
+    engineNodes.gain.gain.setTargetAtTime(engTarget, now, 0.05);
+
+    // ERS boost whine.
+    if (ersNodes) {
+      const ersOn = active && alive && car.ersActive && car.ersBattery > 0.5 && throttle > 0.1;
+      ersNodes.osc.frequency.setTargetAtTime(600 + rpmN * 1700, now, 0.05);
+      ersNodes.gain.gain.setTargetAtTime(ersOn ? 0.022 : 0.0, now, 0.06);
+    }
+
+    // Tyre skid from the slip of the tyres.
+    if (tireNodes) {
+      const peakSlip = Math.max(car.tires[0].slip || 0, car.tires[2].slip || 0);
+      const speedGate = THREE.MathUtils.clamp((speedMs - 6) / 20, 0, 1);
+      const scrub = THREE.MathUtils.clamp((peakSlip - 0.22) * 1.6, 0, 1) * speedGate;
+      tireNodes.gain.gain.setTargetAtTime(scrub * 0.16, now, 0.04);
+      tireNodes.filter.frequency.setTargetAtTime(760 + peakSlip * 520 + speedN * 420, now, 0.05);
+    }
+
+    // Road rumble and wind.
+    const onSand = active && car.surfaceGrip < 1;
+    if (roadNodes) {
+      roadNodes.gain.gain.setTargetAtTime(onSand ? 0.03 : (0.015 + speedN * 0.075), now, 0.08);
+      roadNodes.filter.frequency.setTargetAtTime(240 + speedN * 260, now, 0.08);
+    }
+    if (windNodes) {
+      windNodes.gain.gain.setTargetAtTime(speedN * speedN * 0.10, now, 0.10);
+      windNodes.filter.frequency.setTargetAtTime(650 + speedN * 1100, now, 0.10);
+    }
+    if (sandNodes) {
+      // Sand / gravel: gritty scrub that follows speed.
+      const sandGate = onSand ? THREE.MathUtils.clamp(speedMs / 26, 0, 1) : 0;
+      sandNodes.gain.gain.setTargetAtTime(sandGate * (0.09 + speedN * 0.10), now, 0.05);
+      sandNodes.filter.frequency.setTargetAtTime(320 + speedN * 380, now, 0.08);
+    }
+
+    // Gear-change pop.
+    if (active && alive && car.gear !== audioLastGear) {
+      if (audioLastGear > 0 && car.gear > audioLastGear && speedMs > 6) playShiftPop();
+      audioLastGear = car.gear;
+    }
   } catch (e) {}
 }
 
@@ -3336,6 +3603,7 @@ function hitSausageKerb(c, sample, latOff, speedMs, isPlayer) {
     c.damageHealth = Math.max(0, c.damageHealth - (5 + 6 * sf));
     c.wingCrumple = Math.min(0.30, (c.wingCrumple || 0) + 0.05);
     playCrashSound(0.35 + 0.25 * sf);
+    playKerbHitSound(sf);
     document.body.classList.remove('shake-impact');
     void document.body.offsetWidth;
     document.body.classList.add('shake-impact');
@@ -3493,7 +3761,9 @@ function stepPlayerPhysics(dt) {
   const slipAngleF = dyn.slipAngleF;
   const slipAngleR = dyn.slipAngleR;
   car.y = THREE.MathUtils.lerp(car.y || 0, nearest.sample.pt.y, dt * 18);
+  const wasAirborne = (car.airY || 0) > 0.05;
   updateAirborne(car, dt);
+  if (wasAirborne && car.airY === 0) playLandSound();
 
   const rel = new THREE.Vector3(car.x - nearest.sample.pt.x, 0, car.z - nearest.sample.pt.z);
   const latOff = rel.dot(nearest.sample.right);
@@ -3571,9 +3841,7 @@ function stepPlayerPhysics(dt) {
           const banner = document.getElementById('engineStallBanner');
           if (banner) banner.classList.remove('hidden');
 
-          if (engineGain && audioEnabled && audioCtx) {
-            engineGain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.4);
-          }
+          playEngineStallSound();
         }
       } else if (totalSpeedKmh > 20) {
         car.damageHealth = Math.max(5, car.damageHealth - 1.2 * dt * 30);
@@ -3616,16 +3884,6 @@ function stepPlayerPhysics(dt) {
   car.tires[0].slip = slipMagF; car.tires[1].slip = slipMagF;
   car.tires[2].slip = slipMagR; car.tires[3].slip = slipMagR;
 
-  if (audioEnabled && audioCtx) {
-    engineOsc.frequency.setTargetAtTime(45 + (car.rpm / 8600) * 190, audioCtx.currentTime, 0.03);
-    if (tireGain && tireFilter) {
-      const peakSlip = Math.max(slipMagF, slipMagR);
-      const speedGate = THREE.MathUtils.clamp((speedMs - 8) / 22, 0, 1);
-      const scrubLevel = THREE.MathUtils.clamp((peakSlip - 0.24) * 1.45, 0, 1) * speedGate;
-      tireGain.gain.setTargetAtTime(scrubLevel * 0.11, audioCtx.currentTime, 0.04);
-      tireFilter.frequency.setTargetAtTime(740 + peakSlip * 460 + speedGate * 180, audioCtx.currentTime, 0.05);
-    }
-  }
 }
 
 // --- 7. RENDERING, MINIMAP & HUD UPDATES ---
@@ -3668,6 +3926,7 @@ function drawMinimap() {
 }
 
 function updateVisualsAndHUD(dt) {
+  updateAudio(dt);
   playerVisual.root.position.set(car.x, (car.y || 0) + (car.airY || 0), car.z);
   playerVisual.root.rotation.y = car.yaw;
   playerVisual.brakeLightMat.color.setHex(car.brake > 0.05 ? 0xff1122 : 0x440000);
@@ -3981,21 +4240,7 @@ function triggerPitRepairWithFreeze() {
   const overlay = document.getElementById('pitFreezeOverlay');
   if (overlay) overlay.classList.remove('hidden');
 
-  if (audioEnabled && audioCtx) {
-    try {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(420, audioCtx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(120, audioCtx.currentTime + 0.3);
-      gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.4);
-    } catch (e) {}
-  }
+  playThump(420, 120, 0.32, 0.16, 'sawtooth');
 }
 
 function repairAndResetDamage() {
@@ -4014,9 +4259,7 @@ function repairAndResetDamage() {
   const pitOverlay = document.getElementById('pitFreezeOverlay');
   if (pitOverlay) pitOverlay.classList.add('hidden');
   isPitFreezing = false;
-  if (audioEnabled && audioCtx && engineGain) {
-    engineGain.gain.setValueAtTime(0.08, audioCtx.currentTime);
-  }
+  audioLastGear = 0;
 }
 
 function startConfiguredRaceSession() {
