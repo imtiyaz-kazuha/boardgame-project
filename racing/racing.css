@@ -1440,6 +1440,25 @@ input[type='range'] {
 }
 .gfx-pick-btn:hover { color: #fff; border-color: var(--line-2); background: rgba(255, 255, 255, 0.09); }
 
+.wheel-block {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.wheel-status {
+  font: 600 10px/1.35 var(--font-mono);
+  color: var(--mut);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wheel-status.on { color: var(--green); }
+.wheel-block .gfx-pick-btn { flex: none; padding: 7px 8px; }
+
 /* ==========================================================================
  * RACE START LIGHTS
  * ========================================================================== */
@@ -1527,6 +1546,21 @@ input[type='range'] {
 
   .hud-top { left: 68px; top: 8px; right: 8px; gap: 6px; }
   .hud-times { display: none; }
+  /* Hotlap on touch screens: keep the lap clock, drop the position cell and put
+     the times on their own row under Menu / Lap. */
+  body.hotlap-mode .hud-top { flex-wrap: wrap; }
+  body.hotlap-mode .hud-main { flex: 1 1 100%; flex-wrap: wrap; }
+  body.hotlap-mode .hud-tools { max-width: 100%; }
+  body.hotlap-mode .hud-cells .hud-cell:first-child { display: none; }
+  body.hotlap-mode .hud-times {
+    display: flex;
+    order: 3;
+    flex: 0 0 100%;
+    gap: 9px;
+    padding: 3px 8px 4px;
+    font-size: 8.5px;
+    border-top: 1px solid var(--line);
+  }
   .hud-cell { min-width: 46px; padding: 5px 9px; }
   .hud-val { font-size: 19px; }
   .menu-btn { padding: 0 8px; font-size: 8.5px; letter-spacing: 0.05em; }

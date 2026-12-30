@@ -2309,7 +2309,8 @@ let aiCars = [];
 let aiSkillMultiplier = 1.0;
 
 // Grand Prix Event State Machine: 'race' | 'quali' | 'weekend'
-let sessionType = 'weekend'; // 'weekend', 'race', 'quali'
+let sessionType = 'weekend'; // 'weekend', 'race', 'quali', 'hotlap'
+let damageMode = 'simulation'; // 'simulation' | 'arcade' (arcade = no damage)
 let sessionPhase = 'race'; // 'quali' or 'race'
 let qualiRemainingSec = 120; // 2 minutes shootout
 let qualiResults = [];
@@ -2955,6 +2956,126 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+// --- WHEEL / GAMEPAD INPUT (Gamepad API) ---
+// Works with sim wheels that show up as a standard gamepad (MOZA in PC / Xbox mode,
+// Logitech G29, Fanatec, Thrustmaster). Steer = axis 0, gas = axis 1, brake = axis 2.
+// The rest position of each pedal is learned, so pedals that idle at +1 or -1 both work.
+const wheelState = {
+  connected: false,
+  index: -1,
+  name: '',
+  steer: 0,
+  throttle: 0,
+  brake: 0,
+  handbrake: 0,
+  rest: { throttle: 0, brake: 0 },
+  calibrated: false
+};
+let wheelPrevButtons = [];
+
+function isWheelDevice(pad) {
+  return /moza|logitech|g29|g920|g923|fanatec|thrustmaster|simucube|racing wheel|steering|wheel/i.test(pad.id || '');
+}
+
+function setWheelStatus() {
+  const el = document.getElementById('wheelStatus');
+  if (!el) return;
+  if (wheelState.connected) {
+    const shortName = wheelState.name.length > 34 ? wheelState.name.slice(0, 34) + '…' : wheelState.name;
+    el.textContent = `Wheel: ${shortName}`;
+    el.classList.add('on');
+  } else {
+    el.textContent = 'Wheel: not connected';
+    el.classList.remove('on');
+  }
+}
+
+function pollWheel() {
+  if (!navigator.getGamepads) return;
+  let pads = [];
+  try { pads = Array.from(navigator.getGamepads()).filter(Boolean); } catch (e) { return; }
+
+  // The wheel base has the pedals on its axes. Button-only devices (shifters, button
+  // boxes) are ignored here.
+  let pad = wheelState.connected ? pads.find(p => p.index === wheelState.index) : null;
+  if (!pad && pads.length) {
+    const axisPads = pads.filter(p => p.axes && p.axes.length >= 2);
+    pad = axisPads.find(isWheelDevice) || axisPads[0] || null;
+  }
+
+  if (!pad) {
+    if (wheelState.connected) {
+      wheelState.connected = false;
+      wheelState.index = -1;
+      wheelState.steer = 0; wheelState.throttle = 0; wheelState.brake = 0; wheelState.handbrake = 0;
+      wheelPrevButtons = [];
+      setWheelStatus();
+    }
+    return;
+  }
+
+  if (!wheelState.connected || wheelState.index !== pad.index) {
+    wheelState.connected = true;
+    wheelState.index = pad.index;
+    wheelState.name = pad.id || 'Gamepad';
+    wheelState.calibrated = false;
+    wheelPrevButtons = [];
+    setWheelStatus();
+  }
+
+  const ax = pad.axes || [];
+  const useCombined = ax.length === 2; // no separate brake axis
+  const steerRaw = ax.length > 0 ? ax[0] : 0;
+  let thrRaw = 0, brkRaw = 0;
+  if (useCombined) {
+    thrRaw = Math.max(0, ax[1] || 0);
+    brkRaw = Math.max(0, -(ax[1] || 0));
+  } else {
+    thrRaw = ax.length > 1 ? ax[1] : 0;
+    brkRaw = ax.length > 2 ? ax[2] : 0;
+  }
+
+  if (!wheelState.calibrated) {
+    wheelState.rest = {
+      throttle: useCombined ? 0 : thrRaw,
+      brake: useCombined ? 0 : brkRaw
+    };
+    wheelState.calibrated = true;
+  }
+
+  // Steering: 3% dead zone, then linear.
+  const dz = 0.03;
+  const s = Math.abs(steerRaw) < dz ? 0 : (steerRaw - Math.sign(steerRaw) * dz) / (1 - dz);
+  wheelState.steer = THREE.MathUtils.clamp(s, -1, 1);
+
+  // Pedals: movement away from the rest value is a press.
+  const pedal = (raw, rest) => {
+    const span = Math.max(0.2, 1 - Math.abs(rest));
+    return THREE.MathUtils.clamp(Math.abs(raw - rest) / span, 0, 1);
+  };
+  wheelState.throttle = pedal(thrRaw, wheelState.rest.throttle);
+  wheelState.brake = pedal(brkRaw, wheelState.rest.brake);
+  if (wheelState.throttle < 0.03) wheelState.throttle = 0;
+  if (wheelState.brake < 0.03) wheelState.brake = 0;
+
+  // Buttons: A = DRS, B = ERS, X = drift (hold), Y = camera.
+  const btns = pad.buttons || [];
+  const pressed = (i) => !!(btns[i] && (btns[i].pressed || btns[i].value > 0.5));
+  const justPressed = (i) => pressed(i) && !wheelPrevButtons[i];
+  wheelState.handbrake = pressed(2) ? 1 : 0;
+  if (!isMenuOpen && !isRaceFinished) {
+    if (justPressed(0) && car.drsAvailable && car.brake < 0.05) car.drsActive = !car.drsActive;
+    if (justPressed(1) && car.ersBattery > 2) car.ersActive = !car.ersActive;
+    if (justPressed(3)) cycleCamera();
+  }
+  wheelPrevButtons = btns.map((b) => !!(b && (b.pressed || b.value > 0.5)));
+}
+
+const wheelRecalBtn = document.getElementById('wheelRecalBtn');
+if (wheelRecalBtn) {
+  wheelRecalBtn.addEventListener('click', () => { wheelState.calibrated = false; });
+}
 
 // Audio Engine (layered procedural engine, tyre scrub, wind, surface rumble, impacts)
 let audioCtx = null, audioEnabled = false;
@@ -3631,8 +3752,10 @@ function hitSausageKerb(c, sample, latOff, speedMs, isPlayer) {
   c.sausageHits = (c.sausageHits || 0) + 1;
   const gy = sample.pt.y || 0;
   if (isPlayer) {
-    c.damageHealth = Math.max(0, c.damageHealth - (5 + 6 * sf));
-    c.wingCrumple = Math.min(0.30, (c.wingCrumple || 0) + 0.05);
+    if (damageMode !== 'arcade') {
+      c.damageHealth = Math.max(0, c.damageHealth - (5 + 6 * sf));
+      c.wingCrumple = Math.min(0.30, (c.wingCrumple || 0) + 0.05);
+    }
     playCrashSound(0.35 + 0.25 * sf);
     playKerbHitSound(sf);
     document.body.classList.remove('shake-impact');
@@ -3729,13 +3852,14 @@ function stepCarDynamics(c, dt) {
 }
 
 function stepPlayerPhysics(dt) {
-  const wantThrottle = (keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0;
-  const wantBrake    = (keys['KeyS'] || keys['ArrowDown'] || touchState.brake) ? 1 : 0;
-  const wantHB       = (keys['Space'] || touchState.handbrake) ? 1 : 0;
+  const wantThrottle = Math.max((keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0, wheelState.throttle);
+  const wantBrake    = Math.max((keys['KeyS'] || keys['ArrowDown'] || touchState.brake) ? 1 : 0, wheelState.brake);
+  const wantHB       = (keys['Space'] || touchState.handbrake || wheelState.handbrake) ? 1 : 0;
 
-  let steerInput = 0;
+  let steerInput = -wheelState.steer;
   if (keys['KeyA'] || keys['ArrowLeft'] || touchState.left) steerInput += 1;
   if (keys['KeyD'] || keys['ArrowRight'] || touchState.right) steerInput -= 1;
+  steerInput = THREE.MathUtils.clamp(steerInput, -1, 1);
 
   const trailModulation = 1.0 - (Math.abs(steerInput) * 0.42 * car.trailBrakeAssist);
   const targetBrake = wantBrake * trailModulation;
@@ -3841,9 +3965,6 @@ function stepPlayerPhysics(dt) {
       const totalSpeedKmh = Math.hypot(car.vx, car.vz) * 3.6;
 
       if (normalImpactKmh > 36) {
-        const damageLoss = Math.min(65, normalImpactKmh * 0.75);
-        car.damageHealth = Math.max(0, car.damageHealth - damageLoss);
-
         playCrashSound(Math.min(1.0, normalImpactKmh / 90));
 
         const flashEl = document.getElementById('crashOverlay');
@@ -3858,28 +3979,33 @@ function stepPlayerPhysics(dt) {
         void document.body.offsetWidth;
         document.body.classList.add('shake-impact');
 
-        car.frontCrumple = Math.min(0.40, car.frontCrumple + 0.12);
-        car.wingCrumple  = Math.min(0.30, car.wingCrumple + 0.08);
+        // Arcade damage mode: hits still slow the car and shake the screen, but do no damage.
+        if (damageMode !== 'arcade') {
+          const damageLoss = Math.min(65, normalImpactKmh * 0.75);
+          car.damageHealth = Math.max(0, car.damageHealth - damageLoss);
 
-        for (let s = 0; s < 4; s++) {
-          spawnDamageSmoke(car.x, 0.4, car.z, car.damageHealth <= 0);
-        }
+          car.frontCrumple = Math.min(0.40, car.frontCrumple + 0.12);
+          car.wingCrumple  = Math.min(0.30, car.wingCrumple + 0.08);
 
-        if (car.damageHealth <= 0 || (normalImpactKmh > 65 && Math.random() < 0.90)) {
-          car.engineAlive = false;
-          car.engineStalled = true;
-          car.damageHealth = 0;
-          const banner = document.getElementById('engineStallBanner');
-          if (banner) banner.classList.remove('hidden');
+          for (let s = 0; s < 4; s++) {
+            spawnDamageSmoke(car.x, 0.4, car.z, car.damageHealth <= 0);
+          }
 
-          playEngineStallSound();
+          if (car.damageHealth <= 0 || (normalImpactKmh > 65 && Math.random() < 0.90)) {
+            car.engineAlive = false;
+            car.engineStalled = true;
+            car.damageHealth = 0;
+            const banner = document.getElementById('engineStallBanner');
+            if (banner) banner.classList.remove('hidden');
+
+            playEngineStallSound();
+          }
         }
       } else if (totalSpeedKmh > 20) {
-        car.damageHealth = Math.max(5, car.damageHealth - 1.2 * dt * 30);
-        playCrashSound(0.08);
-        if (Math.random() < 0.35) {
-          spawnDamageSmoke(car.x, 0.3, car.z, false);
+        if (damageMode !== 'arcade') {
+          car.damageHealth = Math.max(5, car.damageHealth - 1.2 * dt * 30);
         }
+        playCrashSound(0.08);
       }
 
       vVec.addScaledVector(norm, -outSpd * 1.15);
@@ -3898,13 +4024,16 @@ function stepPlayerPhysics(dt) {
     car.passedHalfway = false;
     car.laps += 1;
 
-    if (car.laps > targetRaceLaps) {
+    if (sessionType === 'hotlap') {
+      // Hotlap: no lap limit and no finish. Show the lap number you are on.
+      document.getElementById('lapCountDisplay').textContent = `${car.laps}`;
+    } else if (car.laps > targetRaceLaps) {
       triggerChequeredFlag();
     } else {
       document.getElementById('lapCountDisplay').textContent = `${car.laps} / ${targetRaceLaps}`;
     }
-  } else if (playerCrossedLine && sessionPhase === 'quali') {
-    // Qualifying: timed laps start at the line, not on the grid.
+  } else if (playerCrossedLine && (sessionPhase === 'quali' || sessionType === 'hotlap')) {
+    // Qualifying and hotlap: timed laps start at the line, not on the grid.
     car.lapStartTime = performance.now();
   }
   if (playerCrossedLine) car.crossedStart = true;
@@ -4080,7 +4209,11 @@ function updateVisualsAndHUD(dt) {
   const damageStatus = document.getElementById('carDamageStatus');
   if (damageFill && damageStatus) {
     damageFill.style.width = `${car.damageHealth}%`;
-    if (!car.engineAlive) {
+    if (damageMode === 'arcade' && car.engineAlive) {
+      damageStatus.textContent = 'ARCADE · NO DAMAGE';
+      damageStatus.className = 'ok';
+      damageFill.className = 'fill-ok';
+    } else if (!car.engineAlive) {
       damageStatus.textContent = '0% · ENGINE DEAD';
       damageStatus.className = 'dead';
       damageFill.className = 'fill-dead';
@@ -4099,11 +4232,20 @@ function updateVisualsAndHUD(dt) {
     }
   }
 
-  const curMs = (raceStartState === 'grid') ? 0 : performance.now() - car.lapStartTime;
+  // The clock stays at zero during the start lights and until the first line crossing in hotlap.
+  const hotlapWaiting = (sessionType === 'hotlap' && !car.crossedStart);
+  const curMs = (raceStartState === 'grid' || hotlapWaiting) ? 0 : performance.now() - car.lapStartTime;
   const m = Math.floor(curMs / 60000);
   const s = Math.floor((curMs % 60000) / 1000);
   const mil = Math.floor(curMs % 1000);
   document.getElementById('currentLapTime').textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(mil).padStart(3, '0')}`;
+  const lastLapEl = document.getElementById('lastLapTime');
+  if (lastLapEl && car.lastLapMs) {
+    const lm = Math.floor(car.lastLapMs / 60000);
+    const ls = Math.floor((car.lastLapMs % 60000) / 1000);
+    const lmil = Math.floor(car.lastLapMs % 1000);
+    lastLapEl.textContent = `${String(lm).padStart(2, '0')}:${String(ls).padStart(2, '0')}.${String(lmil).padStart(3, '0')}`;
+  }
   if (car.bestLapMs) {
     const bm = Math.floor(car.bestLapMs / 60000);
     const bs = Math.floor((car.bestLapMs % 60000) / 1000);
@@ -4162,8 +4304,8 @@ function updateLeaderboardTimingTower() {
     }))
   ];
 
-  if (sessionPhase === 'quali') {
-    // In Qualifying: Rank primarily by best hotlap time
+  if (sessionPhase === 'quali' || sessionType === 'hotlap') {
+    // In Qualifying and Hotlap: rank by best lap time
     allRacers.sort((a, b) => {
       const aTime = a.bestLapMs || 999999;
       const bTime = b.bestLapMs || 999999;
@@ -4183,9 +4325,9 @@ function updateLeaderboardTimingTower() {
     const isPlayer = r.isPlayer;
     let gapDisplay = 'LEADER';
     
-    if (sessionPhase === 'quali') {
+    if (sessionPhase === 'quali' || sessionType === 'hotlap') {
       if (idx === 0) {
-        gapDisplay = r.bestLapMs ? (formatLapTimeShort(r.bestLapMs)) : 'POLE';
+        gapDisplay = r.bestLapMs ? (formatLapTimeShort(r.bestLapMs)) : (sessionType === 'hotlap' ? 'NO TIME' : 'POLE');
       } else {
         if (r.bestLapMs && leaderTime) {
           gapDisplay = `+${((r.bestLapMs - leaderTime) / 1000).toFixed(2)}s`;
@@ -4289,7 +4431,7 @@ function cancelRaceStart() {
 }
 
 function updateRaceStart(dt) {
-  const wantThrottle = (keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0;
+  const wantThrottle = Math.max((keys['KeyW'] || keys['ArrowUp'] || touchState.gas) ? 1 : 0, wheelState.throttle);
   car.throttle = THREE.MathUtils.lerp(car.throttle, wantThrottle, dt * 12);
 
   if (raceStartState === 'grid') {
@@ -4311,7 +4453,7 @@ function updateRaceStart(dt) {
       raceStartTime = now;
       car.lapStartTime = now;
       aiCars.forEach(ai => { ai.lapStartTime = now; });
-      raceStartJump = wantThrottle === 1;
+      raceStartJump = wantThrottle > 0.5;
       raceStartPenalty = raceStartJump ? START_JUMP_HOLD : 0;
       raceStartState = 'out';
       raceStartTimer = 0;
@@ -4319,7 +4461,7 @@ function updateRaceStart(dt) {
       setGantryLights(0);
       playBeep(880, 0.3, 0.16, 'triangle');
       setStartLightsUI(0, raceStartJump ? `JUMP START · HOLD ${START_JUMP_HOLD.toFixed(1)}s` : 'GO!', raceStartJump ? 'jump' : 'go');
-    } else if (wantThrottle === 1 && raceStartLightsOn > 0) {
+    } else if (wantThrottle > 0.5 && raceStartLightsOn > 0) {
       setStartLightsUI(raceStartLightsOn, 'JUMP START · RELEASE GAS', 'jump');
     } else {
       setStartLightsUI(raceStartLightsOn, raceStartLightsOn < 5 ? 'GET READY' : 'HOLD · LIGHTS OUT SOON', null);
@@ -4428,6 +4570,9 @@ function startConfiguredRaceSession() {
   const modeEl = document.getElementById('menuEventMode');
   sessionType = modeEl ? modeEl.value : 'weekend';
 
+  const damageEl = document.getElementById('menuDamageMode');
+  damageMode = (damageEl && damageEl.value === 'arcade') ? 'arcade' : 'simulation';
+
   const aiCountEl = document.getElementById('menuAiCount');
   const aiCount = aiCountEl ? parseInt(aiCountEl.value, 10) : 5;
 
@@ -4459,6 +4604,7 @@ function startConfiguredRaceSession() {
   if (sessionType === 'weekend' || sessionType === 'quali') {
     sessionPhase = 'quali';
     qualiRemainingSec = 90; // 90 seconds shootout
+    document.body.classList.remove('hotlap-mode');
     if (towerBadge) {
       towerBadge.textContent = 'QUALIFYING';
       towerBadge.className = 'tower-badge quali';
@@ -4466,8 +4612,20 @@ function startConfiguredRaceSession() {
     if (sessionLabel) sessionLabel.textContent = 'TIME LEFT';
     document.getElementById('lapCountDisplay').textContent = `${Math.ceil(qualiRemainingSec)}s`;
     spawnAiGrid(aiCount);
+  } else if (sessionType === 'hotlap') {
+    // Hotlap: solo time attack. No AI, no lap limit, no start lights.
+    sessionPhase = 'race';
+    document.body.classList.add('hotlap-mode');
+    if (towerBadge) {
+      towerBadge.textContent = 'HOTLAP';
+      towerBadge.className = 'tower-badge race';
+    }
+    if (sessionLabel) sessionLabel.textContent = 'LAP';
+    document.getElementById('lapCountDisplay').textContent = '1';
+    spawnAiGrid(0);
   } else {
     sessionPhase = 'race';
+    document.body.classList.remove('hotlap-mode');
     if (towerBadge) {
       towerBadge.textContent = 'RACE';
       towerBadge.className = 'tower-badge race';
@@ -4497,7 +4655,7 @@ function startConfiguredRaceSession() {
   const resumeBtn = document.getElementById('resumeRaceBtn');
   if (resumeBtn) resumeBtn.classList.remove('hidden');
 
-  if (sessionPhase === 'race') {
+  if (sessionPhase === 'race' && sessionType !== 'hotlap') {
     beginRaceStart();
   } else {
     cancelRaceStart();
@@ -4531,7 +4689,12 @@ function resetCarToStart() {
   car.crossedStart = false;
   car.lastTrackIdx = slot.idx;
   car.progressT = s.t;
-  document.getElementById('lapCountDisplay').textContent = `1 / ${targetRaceLaps}`;
+  car.bestLapMs = null; car.lastLapMs = null;
+  document.getElementById('lapCountDisplay').textContent = (sessionType === 'hotlap') ? '1' : `1 / ${targetRaceLaps}`;
+  const bestLapEl = document.getElementById('bestLapTime');
+  if (bestLapEl) bestLapEl.textContent = '--:--.---';
+  const lastLapEl = document.getElementById('lastLapTime');
+  if (lastLapEl) lastLapEl.textContent = '--:--.---';
   repairAndResetDamage();
 }
 
@@ -4600,6 +4763,23 @@ if (gfxSelect) {
   });
 }
 
+// Arcade damage mode applies at once when picked in the pause menu.
+const damageSelect = document.getElementById('menuDamageMode');
+if (damageSelect) {
+  damageSelect.addEventListener('change', (e) => {
+    damageMode = (e.target.value === 'arcade') ? 'arcade' : 'simulation';
+    if (damageMode === 'arcade') {
+      car.damageHealth = 100;
+      car.engineAlive = true;
+      car.engineStalled = false;
+      car.frontCrumple = 0;
+      car.wingCrumple = 0;
+      const banner = document.getElementById('engineStallBanner');
+      if (banner) banner.classList.add('hidden');
+    }
+  });
+}
+
 const quickGfxBtn = document.getElementById('graphicsQuickBtn');
 if (quickGfxBtn) {
   quickGfxBtn.addEventListener('click', () => {
@@ -4629,6 +4809,7 @@ function animate(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.04);
   lastTime = now;
 
+  pollWheel();
   evaluateAdaptivePerformance(dt);
   updateAtmosphereMotion(dt);
 
