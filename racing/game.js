@@ -14,22 +14,22 @@ const CIRCUITS = {
     ],
     // Variable track width: wide straights for overtaking, narrow corners/esses (half width in metres)
     widthProfile: [
-      { t: 0.00, half: 12.8 },
-      { t: 0.13, half: 12.8 },
-      { t: 0.19, half: 11.8 },
-      { t: 0.23, half: 10.8 },
-      { t: 0.27, half: 10.2 },
-      { t: 0.34, half: 10.2 },
-      { t: 0.42, half: 10.8 },
-      { t: 0.50, half: 10.4 },
-      { t: 0.58, half: 9.6 },
-      { t: 0.64, half: 8.2 },
-      { t: 0.70, half: 8.2 },
-      { t: 0.75, half: 9.6 },
-      { t: 0.80, half: 11.4 },
-      { t: 0.88, half: 12.4 },
-      { t: 0.93, half: 12.8 },
-      { t: 0.97, half: 12.2 }
+      { t: 0.00, half: 13.5 },
+      { t: 0.13, half: 13.5 },
+      { t: 0.19, half: 7.6 },
+      { t: 0.23, half: 6.8 },
+      { t: 0.27, half: 6.4 },
+      { t: 0.34, half: 6.4 },
+      { t: 0.42, half: 7.0 },
+      { t: 0.50, half: 6.6 },
+      { t: 0.58, half: 6.0 },
+      { t: 0.64, half: 5.6 },
+      { t: 0.70, half: 5.6 },
+      { t: 0.75, half: 6.0 },
+      { t: 0.80, half: 7.4 },
+      { t: 0.88, half: 12.0 },
+      { t: 0.93, half: 13.5 },
+      { t: 0.97, half: 12.8 }
     ],
     points: [
       new THREE.Vector3(0, 0, -320), new THREE.Vector3(0, 2, 260),
@@ -130,7 +130,7 @@ const CIRCUITS = {
   }
 };
 
-const TRACK_HALF_WIDTH = 10.4;
+const TRACK_HALF_WIDTH = 9.0;
 const KERB_WIDTH = 1.75;
 const KERB_HEIGHT = 0.145;
 const WALL_OFFSET = 14.5;
@@ -1521,7 +1521,8 @@ function loadCircuit(circuitKey) {
   for (let i = 0; i < TRACK_SAMPLES; i++) {
     const s = trackSamples[i];
     s.halfW = circuitHalfWidthAt(spec, s.t);
-    s.wallOff = s.halfW + RUNOFF_WIDTH;
+    const runoff = Math.abs(s.curvature) > 0.22 ? 2.8 : 9.0;
+    s.wallOff = s.halfW + runoff;
     s.kappa = Math.abs(s.curvature) / (12 * metersPerSample);
   }
 
@@ -2351,6 +2352,13 @@ function spawnDamageSmoke(x, y, z, isCritical) {
 function updateSmokePuffs(dt) {
   for (let i = smokePuffs.length - 1; i >= 0; i--) {
     const p = smokePuffs[i];
+    const dx = p.mesh.position.x - camera.position.x;
+    const dz = p.mesh.position.z - camera.position.z;
+    if (dx * dx + dz * dz > 120 * 120) {
+      scene.remove(p.mesh);
+      smokePuffs.splice(i, 1);
+      continue;
+    }
     p.life += dt;
     p.mesh.position.x += p.vx * dt;
     p.mesh.position.y += p.vy * dt;
@@ -2413,6 +2421,13 @@ function spawnFloorSparks(x, y, z, carYaw, carVx, carVz, count = 5) {
 function updateSparkParticles(dt) {
   for (let i = sparkParticles.length - 1; i >= 0; i--) {
     const sp = sparkParticles[i];
+    const dx = sp.mesh.position.x - camera.position.x;
+    const dz = sp.mesh.position.z - camera.position.z;
+    if (dx * dx + dz * dz > 120 * 120) {
+      scene.remove(sp.mesh);
+      sparkParticles.splice(i, 1);
+      continue;
+    }
     sp.life += dt;
     sp.mesh.position.x += sp.vx * dt;
     sp.mesh.position.y += sp.vy * dt;
@@ -2854,6 +2869,19 @@ function stepAiPhysics(dt) {
     } else {
       ai.ersActive = false;
     }
+
+    // Slipstream drafting for AI.
+    let draftAi = 1.0;
+    for (const o of [car, ...aiCars]) {
+      if (o === ai) continue;
+      const dx = o.x - ai.x, dz = o.z - ai.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 22 && dist > 0.5) {
+        const fwd = new THREE.Vector3(Math.sin(ai.yaw), 0, Math.cos(ai.yaw));
+        if (new THREE.Vector3(dx, 0, dz).dot(fwd) > 0) draftAi = Math.min(draftAi, 0.72);
+      }
+    }
+    ai.draftFactor = draftAi;
 
     // ---------- Shared physics step (identical to player) ----------
     const halfWAi = nearest.sample.halfW || TRACK_HALF_WIDTH;
@@ -3847,7 +3875,7 @@ const CAR_PHYS = {
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 1.0, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+const AI_TUNE = { cornerGrip: 0.95, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
 
 function engineTorqueAt(rpm) {
   const x = (rpm - CAR_PHYS.torquePeakRpm) / CAR_PHYS.torqueSpan;
@@ -4115,7 +4143,8 @@ function stepCarDynamics(c, dt) {
 
   // ---------- Sum of forces ----------
   const drsDragMultiplier = c.drsActive ? 0.45 : 1.0;
-  const dragForce = 0.5 * 1.225 * (0.62 + c.wingLevel * 0.036) * drsDragMultiplier * vLong * Math.abs(vLong);
+  const draftFactor = c.draftFactor === undefined ? 1.0 : c.draftFactor;
+  const dragForce = 0.5 * 1.225 * (0.62 + c.wingLevel * 0.036) * drsDragMultiplier * draftFactor * vLong * Math.abs(vLong);
   const totalLongForce = fLongF + fLongR - engBrake - dragForce - vLong * P.rollResist;
   const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR;
 
@@ -4216,6 +4245,19 @@ function stepPlayerPhysics(dt) {
   const offTrackPre = Math.abs(latPre) > halfWPre + KERB_WIDTH + 0.3;
   car.surfaceGrip = isOnSand(nearest.sample, latPre) ? SAND_GRIP : (offTrackPre ? 0.45 : 1.0);
 
+  // Slipstream drafting: less drag when close behind another car.
+  let draft = 1.0;
+  for (const o of [car, ...aiCars]) {
+    if (o === car) continue;
+    const dx = o.x - car.x, dz = o.z - car.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 22 && dist > 0.5) {
+      const fwd = new THREE.Vector3(Math.sin(car.yaw), 0, Math.cos(car.yaw));
+      if (new THREE.Vector3(dx, 0, dz).dot(fwd) > 0) draft = Math.min(draft, 0.72);
+    }
+  }
+  car.draftFactor = draft;
+
   // Player and AI share the exact same vehicle dynamics model.
   const dyn = stepCarDynamics(car, dt);
   const slipAngleF = dyn.slipAngleF;
@@ -4289,9 +4331,7 @@ function stepPlayerPhysics(dt) {
           car.frontCrumple = Math.min(0.40, car.frontCrumple + 0.12);
           car.wingCrumple  = Math.min(0.30, car.wingCrumple + 0.08);
 
-          for (let s = 0; s < 4; s++) {
-            spawnDamageSmoke(car.x, 0.4, car.z, car.damageHealth <= 0);
-          }
+          // No smoke on crash: it eats FPS. Sparks only.
 
           if (car.damageHealth <= 0 || (normalImpactKmh > 65 && Math.random() < 0.90)) {
             car.engineAlive = false;
@@ -4404,14 +4444,7 @@ function updateVisualsAndHUD(dt) {
   playerVisual.mainHull.position.z = (playerVisual.hullBasePos ? playerVisual.hullBasePos.z : 0) - car.frontCrumple * 0.4;
   playerVisual.splitter.position.z = (playerVisual.splitterBasePos ? playerVisual.splitterBasePos.z : 2.24) - car.frontCrumple * 0.6;
 
-  if (car.damageHealth < 60 || !car.engineAlive) {
-    car.smokeCooldown = (car.smokeCooldown || 0) + dt;
-    const interval = !car.engineAlive ? 0.05 : car.damageHealth < 30 ? 0.08 : 0.18;
-    if (car.smokeCooldown > interval) {
-      car.smokeCooldown = 0;
-      spawnDamageSmoke(car.x, (car.y || 0) + 0.5, car.z, !car.engineAlive);
-    }
-  }
+  // Damaged cars no longer emit smoke (FPS saver).
 
   const vLong = car.vx * Math.sin(car.yaw) + car.vz * Math.cos(car.yaw);
   car.wheelSpinRot += (vLong / 0.35) * dt;
