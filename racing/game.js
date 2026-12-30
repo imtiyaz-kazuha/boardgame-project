@@ -2185,7 +2185,12 @@ function createProceduralGT3CarModel(hexColor) {
   });
 
   scene.add(root);
-  return { root, bodyPivot, mainHull, cockpit, splitter, rearWingFlap, brakeLightMat, wheels, paintMat, hexColor };
+  return {
+    root, bodyPivot, mainHull, cockpit, splitter, rearWingFlap, brakeLightMat, wheels, paintMat, hexColor,
+    hullBasePos: mainHull.position.clone(),
+    splitterBasePos: splitter.position.clone(),
+    flapNeutral: 0.24, flapDrs: 0.02
+  };
 }
 
 // --- 4b. GLTF (collect-cars Hypercar) model factory ---
@@ -2211,25 +2216,65 @@ function loadCarModelTemplate() {
   return carModelLoadPromise;
 }
 
+function setBrakeLight(mat, on) {
+  if (!mat) return;
+  mat.color.setHex(on ? 0xff1122 : 0x440000);
+  if (mat.emissive) mat.emissive.setHex(on ? 0xff1122 : 0x330000);
+}
+
 function createGT3CarModel(hexColor) {
   if (!carModelTemplate) return createProceduralGT3CarModel(hexColor);
   const clone = carModelTemplate.clone(true);
+  const envMap = hdriEnvMap || getProceduralEnvMap();
+  const envScale = hdriEnvMap ? 0.6 : 1.0;
+  let paintMat = null;
   clone.traverse((o) => {
-    if (o.isMesh && o.material) {
-      if (Array.isArray(o.material)) o.material = o.material.map((m) => (m ? m.clone() : m));
-      else o.material = o.material.clone();
-    }
+    if (!o.isMesh || !o.material) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    const cloned = (Array.isArray(o.material) ? o.material : [o.material]).map((m) => {
+      if (!m) return m;
+      const cm = m.clone();
+      cm.envMap = envMap;
+      let intensity = 0.7;
+      if (cm.name === 'Paint_SatinGraphite') {
+        if (cm.color) cm.color.setHex(hexColor);
+        cm.metalness = 0.6;
+        cm.roughness = 0.28;
+        intensity = 1.1;
+        paintMat = cm;
+      } else if (cm.name === 'Glass_DarkTint') {
+        intensity = 1.5;
+      } else if (cm.name === 'Carbon_Dark' || cm.name === 'Trim_Black') {
+        intensity = 0.5;
+      } else if (cm.name === 'Tyre_Rubber') {
+        intensity = 0.15;
+      }
+      cm.envMapIntensity = intensity * envScale;
+      cm.needsUpdate = true;
+      return cm;
+    });
+    o.material = Array.isArray(o.material) ? cloned : cloned[0];
   });
   const carRoot = clone.getObjectByName('Collect_Hypercar') || clone;
-  carRoot.traverse((o) => {
-    if (o.isMesh && o.material) {
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      mats.forEach((m) => { if (m && m.name === 'Paint_SatinGraphite' && m.color) m.color.setHex(hexColor); });
-    }
-  });
+
+  // The wing nodes are in car space, so tilt them around the wing centre.
+  const wingParts = ['Hypercar_Wing', 'Hypercar_WingTip_L', 'Hypercar_WingTip_R']
+    .map((n) => carRoot.getObjectByName(n)).filter(Boolean);
+  const rearWingFlap = new THREE.Group();
+  if (wingParts.length) {
+    carRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    wingParts.forEach((p) => box.union(new THREE.Box3().setFromObject(p)));
+    const center = box.getCenter(new THREE.Vector3());
+    rearWingFlap.position.copy(center);
+    wingParts.forEach((p) => { p.position.sub(center); rearWingFlap.add(p); });
+    carRoot.add(rearWingFlap);
+  }
+
   const bodyMesh = (carRoot.getObjectByName('Hypercar_Body') || null);
   const tailMesh = (carRoot.getObjectByName('Hypercar_TailLight') || null);
-  const wingMesh = (carRoot.getObjectByName('Hypercar_Wing') || null);
+  // Wheels: front-left and rear-left parts are yawed 180 deg in the file, so spin sign flips.
   const cornerNames = ['FL', 'FR', 'RL', 'RR'];
   const wheels = [];
   cornerNames.forEach((corner) => {
@@ -2257,16 +2302,23 @@ function createGT3CarModel(hexColor) {
     carRoot.add(steerPivot);
     wheels.push({ steerPivot, rollMesh: rollGroup, baseYaw, spinSign });
   });
+  let brakeLightMat = new THREE.MeshBasicMaterial({ color: 0x550000 });
+  if (tailMesh && tailMesh.material) {
+    brakeLightMat = Array.isArray(tailMesh.material) ? tailMesh.material[0] : tailMesh.material;
+  }
   const wrapper = {
     root: carRoot,
     bodyPivot: carRoot,
     mainHull: bodyMesh || new THREE.Group(),
     splitter: new THREE.Group(),
-    rearWingFlap: wingMesh || new THREE.Group(),
-    brakeLightMat: (tailMesh && tailMesh.material) ? tailMesh.material : new THREE.MeshBasicMaterial({ color: 0x550000 }),
+    rearWingFlap,
+    brakeLightMat,
     wheels,
-    paintMat: bodyMesh ? bodyMesh.material : null,
-    hexColor
+    paintMat,
+    hexColor,
+    hullBasePos: bodyMesh ? bodyMesh.position.clone() : new THREE.Vector3(),
+    splitterBasePos: new THREE.Vector3(0, 0.18, 2.22),
+    flapNeutral: 0, flapDrs: -0.14
   };
   scene.add(carRoot);
   return wrapper;
@@ -2842,7 +2894,7 @@ function stepAiPhysics(dt) {
     ai.wheelRot += ((ai.vx * Math.sin(ai.yaw) + ai.vz * Math.cos(ai.yaw)) / 0.35) * dt;
     ai.visual.root.position.set(ai.x, wallCheck.pt.y + (ai.airY || 0), ai.z);
     ai.visual.root.rotation.y = ai.yaw;
-    ai.visual.brakeLightMat.color.setHex(ai.brake > 0.05 ? 0xff1122 : 0x440000);
+    setBrakeLight(ai.visual.brakeLightMat, ai.brake > 0.05);
 
     // AI Bottoming Out Sparks: only on actual kerbs, compression dips, or occasional bump at extreme speed
     const aiNearEdge = Math.abs(latWall) >= (halfWall - 0.5) && Math.abs(latWall) <= (halfWall + KERB_WIDTH + 0.3);
@@ -2856,7 +2908,7 @@ function stepAiPhysics(dt) {
     }
 
     if (ai.visual.rearWingFlap) {
-      const targetFlap = ai.drsActive ? 0.02 : 0.24;
+      const targetFlap = ai.drsActive ? (ai.visual.flapDrs ?? 0.02) : (ai.visual.flapNeutral ?? 0.24);
       ai.visual.rearWingFlap.rotation.x = THREE.MathUtils.lerp(ai.visual.rearWingFlap.rotation.x, targetFlap, dt * 14);
     }
 
@@ -3149,7 +3201,7 @@ function pollWheel() {
   if (wheelState.throttle < 0.03) wheelState.throttle = 0;
   if (wheelState.brake < 0.03) wheelState.brake = 0;
 
-  // Buttons: A = DRS, B = ERS, X = drift (hold), Y = camera.
+  // Buttons: A = DRS, B = ERS, Y = camera.
   const btns = pad.buttons || [];
   const pressed = (i) => !!(btns[i] && (btns[i].pressed || btns[i].value > 0.5));
   const justPressed = (i) => pressed(i) && !wheelPrevButtons[i];
@@ -4351,20 +4403,18 @@ function updateVisualsAndHUD(dt) {
   updateAudio(dt);
   playerVisual.root.position.set(car.x, (car.y || 0) + (car.airY || 0), car.z);
   playerVisual.root.rotation.y = car.yaw;
-  playerVisual.brakeLightMat.color.setHex(car.brake > 0.05 ? 0xff1122 : 0x440000);
+  setBrakeLight(playerVisual.brakeLightMat, car.brake > 0.05);
 
-  const targetFlapAngle = car.drsActive ? 0.02 : 0.24;
+  const targetFlapAngle = car.drsActive ? (playerVisual.flapDrs ?? 0.02) : (playerVisual.flapNeutral ?? 0.24);
   playerVisual.rearWingFlap.rotation.x = THREE.MathUtils.lerp(playerVisual.rearWingFlap.rotation.x, targetFlapAngle, dt * 14);
 
   const thrEl = document.getElementById('throttleBar');
   const brkEl = document.getElementById('brakeBar');
-  const hbEl = document.getElementById('hbBar');
   if (thrEl) thrEl.style.height = `${Math.min(100, Math.round(car.throttle * 100))}%`;
   if (brkEl) brkEl.style.height = `${Math.min(100, Math.round(car.brake * 100))}%`;
-  if (hbEl) hbEl.style.height = car.handbrake ? '100%' : '0%';
 
-  playerVisual.mainHull.position.z = -car.frontCrumple * 0.4;
-  playerVisual.splitter.position.z = 2.22 - car.frontCrumple * 0.6;
+  playerVisual.mainHull.position.z = (playerVisual.hullBasePos ? playerVisual.hullBasePos.z : 0) - car.frontCrumple * 0.4;
+  playerVisual.splitter.position.z = (playerVisual.splitterBasePos ? playerVisual.splitterBasePos.z : 2.24) - car.frontCrumple * 0.6;
 
   if (car.damageHealth < 60 || !car.engineAlive) {
     car.smokeCooldown = (car.smokeCooldown || 0) + dt;
@@ -4446,7 +4496,7 @@ function updateVisualsAndHUD(dt) {
     if (car.ersActive) {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% DEPLOYING';
       ersStatus.className = 'deploy';
-      ersMode.textContent = 'BOOST ENGAGED (+470 BHP)';
+      ersMode.textContent = 'BOOST ENGAGED (+160 BHP)';
       ersMode.className = 'deploy';
     } else if (car.brake > 0.08) {
       ersStatus.textContent = Math.floor(car.ersBattery) + '% RECHARGING';
@@ -4790,8 +4840,8 @@ function triggerPitRepairWithFreeze() {
   car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
 
   if (playerVisual) {
-    playerVisual.mainHull.position.set(0, 0, 0);
-    playerVisual.splitter.position.set(0, 0.18, 2.22);
+    playerVisual.mainHull.position.copy(playerVisual.hullBasePos || new THREE.Vector3());
+    playerVisual.splitter.position.copy(playerVisual.splitterBasePos || new THREE.Vector3(0, 0.16, 2.24));
   }
 
   const stallBanner = document.getElementById('engineStallBanner');
@@ -4814,8 +4864,8 @@ function repairAndResetDamage() {
   car.wingCrumple = 0;
   car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
   if (playerVisual) {
-    playerVisual.mainHull.position.set(0, 0, 0);
-    playerVisual.splitter.position.set(0, 0.18, 2.22);
+    playerVisual.mainHull.position.copy(playerVisual.hullBasePos || new THREE.Vector3());
+    playerVisual.splitter.position.copy(playerVisual.splitterBasePos || new THREE.Vector3(0, 0.16, 2.24));
   }
   const stallBanner = document.getElementById('engineStallBanner');
   if (stallBanner) stallBanner.classList.add('hidden');
@@ -5221,15 +5271,28 @@ function handleMpMessage(data, client) {
   if (data.type === 'MP_START') {
     mpMode = true;
     isMenuOpen = false;
+    isRaceFinished = false;
+    sessionType = 'race';
+    sessionPhase = 'race';
+    cancelRaceStart();
     const mo = document.getElementById('mainMenuOverlay');
     if (mo) mo.classList.add('hidden');
-    try { spawnAiGrid(0); } catch(e){}
+    const fm = document.getElementById('chequeredModal');
+    if (fm) fm.classList.add('hidden');
     loadCircuit(data.circuit || 'solaris');
+    try { spawnAiGrid(0); } catch(e){}
     toggleRacingLine(false);
     repairAndResetDamage();
     resetCarToStart();
+    const lapEl = document.getElementById('lapCountDisplay');
+    if (lapEl) lapEl.textContent = `1 / ${targetRaceLaps}`;
+    const badge = document.getElementById('towerSessionBadge');
+    if (badge) { badge.textContent = 'RACE'; badge.className = 'tower-badge race'; }
+    const lbl = document.getElementById('sessionModeLabel');
+    if (lbl) lbl.textContent = 'LAP';
     setupRemoteCars(data.roster || []);
     closeMpLobby();
+    mpLastBroadcast = 0;
     return;
   }
   if (data.type === 'MP_STATE') {
@@ -5245,12 +5308,17 @@ function setupRemoteCars(roster) {
   remoteCars.forEach(rc => { if (rc.visual && rc.visual.root) scene.remove(rc.visual.root); });
   remoteCars = [];
   const myIdx = mpEngine ? (mpEngine.myPlayerIndex || 0) : 0;
-  roster.forEach((p, i) => {
+  roster.forEach((p) => {
     if (p.playerIndex === myIdx) return;
-    const color = MP_COLORS[i % MP_COLORS.length];
+    const color = MP_COLORS[p.playerIndex % MP_COLORS.length];
     const visual = createGT3CarModel(color);
-    scene.add(visual.root);
-    remoteCars.push({ playerIndex: p.playerIndex, name: p.name || ('Player ' + (p.playerIndex+1)), visual, target: null, x:0, z:0, yaw:0 });
+    if (visual.root) visual.root.visible = false;
+    remoteCars.push({
+      playerIndex: p.playerIndex,
+      name: p.name || ('Player ' + (p.playerIndex + 1)),
+      visual, target: null, x: 0, z: 0, yaw: 0,
+      trackIdx: -1, wheelRot: 0, lastX: null, lastZ: null
+    });
   });
 }
 
@@ -5290,15 +5358,27 @@ function updateRemoteCars(dt) {
   remoteCars.forEach(rc => {
     if (!rc.target) return;
     const t = rc.target;
-    if (rc.x === 0 && rc.z === 0) { rc.x = t.x; rc.z = t.z; }
-    else { rc.x += (t.x - rc.x) * Math.min(1, dt * 8); rc.z += (t.z - rc.z) * Math.min(1, dt * 8); }
-    let dy = t.yaw - rc.yaw;
-    while (dy > Math.PI) dy -= 2*Math.PI;
-    while (dy < -Math.PI) dy += 2*Math.PI;
-    rc.yaw += dy * Math.min(1, dt * 10);
+    if (rc.lastX === null) {
+      rc.x = t.x; rc.z = t.z; rc.yaw = t.yaw;
+      if (rc.visual && rc.visual.root) rc.visual.root.visible = true;
+    } else {
+      rc.x += (t.x - rc.x) * Math.min(1, dt * 8);
+      rc.z += (t.z - rc.z) * Math.min(1, dt * 8);
+      let dy = t.yaw - rc.yaw;
+      while (dy > Math.PI) dy -= 2*Math.PI;
+      while (dy < -Math.PI) dy += 2*Math.PI;
+      rc.yaw += dy * Math.min(1, dt * 10);
+    }
     if (rc.visual && rc.visual.root) {
-      rc.visual.root.position.set(rc.x, 0, rc.z);
+      // Roll the wheels from the distance the car moved, and sit on the track surface.
+      const moved = rc.lastX === null ? 0 : Math.hypot(rc.x - rc.lastX, rc.z - rc.lastZ);
+      rc.wheelRot += moved / 0.35;
+      rc.lastX = rc.x; rc.lastZ = rc.z;
+      const nearest = findNearestTrackSample(rc.x, rc.z, rc.trackIdx);
+      rc.trackIdx = nearest.index;
+      rc.visual.root.position.set(rc.x, nearest.sample.pt.y, rc.z);
       rc.visual.root.rotation.y = rc.yaw;
+      rc.visual.wheels.forEach((w) => { w.rollMesh.rotation.x = (w.spinSign || 1) * rc.wheelRot; });
     }
   });
 }
