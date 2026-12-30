@@ -1217,8 +1217,8 @@ function steerForCurvature(kappa, speedMs, gripMult, wingLevel, ax) {
   // needs the current longitudinal accel to give the right steering angle.
   const caps = carGripLimits(v, ax || 0, v * r, gripMult, wingLevel, false);
   const fMaxF = caps.capF, fMaxR = caps.capR;
-  const fF = (m * v * r * cgR + r * 2600) / wb;
-  const fR = (m * v * r * cgF - r * 2600) / wb;
+  const fF = (m * v * r * cgR + r * 3200) / wb;
+  const fR = (m * v * r * cgF - r * 3200) / wb;
   const slipOf = (f, fMax, k) => {
     const u = Math.min(0.985, Math.abs(f) / Math.max(1, fMax));
     return -Math.sign(f) * Math.tan(Math.asin(u) / 1.3) / k;
@@ -2823,7 +2823,7 @@ function stepAiPhysics(dt) {
 // --- 6. PLAYER STATE WITH REAL MOMENTUM DRS ---
 const car = {
   x: 0, y: 0, z: -300, yaw: 0, vx: 0, vz: 0, yawRate: 0,
-  mass: 1250, inertia: 2150, wheelbase: 2.75, cgFront: 1.34, cgRear: 1.41, cgHeight: 0.36, trackWidth: 1.96,
+  mass: 1250, inertia: 2150, wheelbase: 2.75, cgFront: 1.34, cgRear: 1.41, cgHeight: 0.30, trackWidth: 1.96,
   gear: 1, rpm: 1200, idleRpm: 1200, redlineRpm: 8600,
   throttle: 0, brake: 0, handbrake: 0, steerAngle: 0,
   drsAvailable: false, drsActive: false,
@@ -2845,6 +2845,13 @@ const car = {
 // --- MULTI-TOUCH ERGONOMIC INPUT SYSTEM (SUPPORTS MULTIPLE SIMULTANEOUS TOUCHES) ---
 const keys = {};
 const touchState = { gas: 0, brake: 0, left: 0, right: 0, handbrake: 0 };
+
+// --- P2P multiplayer state ---
+let mpEngine = null;
+let mpMode = false;          // true when racing in a P2P session
+let mpIsHost = false;
+let remoteCars = [];        // [{playerIndex, name, mesh, state, target, ...}]
+let mpLastBroadcast = 0;
 let cameraMode = 0;
 
 // Track active touches by identifier to enable true simultaneous multi-touch
@@ -3688,11 +3695,11 @@ const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
 const CAR_PHYS = {
   g: 9.81,
   mu: 2.6,              // peak tyre grip at nominal load (slick; arcade-high for GT3)
-  loadSens: 0.14,       // grip falls as wheel load rises
+  loadSens: 0.10,       // grip falls as wheel load rises (slightly milder for stability)
   rollFront: 0.55,      // share of roll load transfer on the front axle
   aeroFront: 0.42,      // share of downforce on the front axle
   cgHeight: 0.30,       // height of the centre of gravity (m) for the load transfer
-  rearGrip: 1.12,       // wider rear tyres: extra rear grip that keeps the car stable
+  rearGrip: 1.22,       // wider rear tyres: extra rear grip that keeps the car stable
   brakeMax: 28000,      // brake force at full pedal (N)
   brakeFrontBias: 0.04, // extra front share on top of the load split
   driveEff: 0.92,
@@ -3988,7 +3995,7 @@ function stepCarDynamics(c, dt) {
   const totalLatForce  = fLatF * Math.cos(c.steerAngle) + fLatR;
 
   const ackermannYawRate = (vLong / c.wheelbase) * Math.tan(c.steerAngle);
-  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 2600) / c.inertia;
+  const dynamicYawAccel  = (c.cgFront * fLatF - c.cgRear * fLatR - c.yawRate * 3200) / c.inertia;
   const speedBlend = THREE.MathUtils.clamp((speedMs - 3.0) / 14.0, 0, 1);
   if (airborne) {
     c.yawRate += dynamicYawAccel * dt; // no tyre yaw while the car is in the air
@@ -5035,8 +5042,176 @@ function animate(now) {
 
   updateSmokePuffs(dt);
   updateSparkParticles(dt);
+  if (mpMode) { broadcastMpState(); updateRemoteCars(dt); }
   updateVisualsAndHUD(dt);
   updateSunShadowFollow();
   renderer.render(scene, camera);
 }
+
+// ---------------------------------------------------------------------------
+// P2P MULTIPLAYER LOBBY + RACE SYNC
+// ---------------------------------------------------------------------------
+const MP_COLORS = [0xff3355, 0x33ff88, 0xffaa33, 0xaa33ff, 0x33aaff, 0xffff33, 0xff33aa];
+
+function openMpLobby() {
+  const m = document.getElementById('mpLobbyModal');
+  if (m) m.classList.remove('hidden');
+  const st = document.getElementById('mpStatus');
+  if (st) st.textContent = '';
+  const cd = document.getElementById('mpConnected');
+  if (cd) cd.textContent = '';
+  const sb = document.getElementById('mpStartBtn');
+  if (sb) sb.classList.add('hidden');
+}
+
+function closeMpLobby() {
+  const m = document.getElementById('mpLobbyModal');
+  if (m) m.classList.add('hidden');
+}
+
+function mpCleanup() {
+  if (mpEngine) { try { mpEngine.destroy(); } catch(e){} mpEngine = null; }
+  remoteCars.forEach(rc => { if (rc.visual && rc.visual.root) scene.remove(rc.visual.root); });
+  remoteCars = [];
+  mpMode = false;
+}
+
+function setupMpHost() {
+  mpCleanup();
+  mpIsHost = true;
+  mpEngine = new MultiPeerEngine({
+    gamePrefix: 'racing',
+    maxPlayers: 8,
+    onStatus: (s) => {
+      const el = document.getElementById('mpStatus');
+      if (el) el.textContent = s;
+    },
+    onPlayerJoined: (client) => {
+      const el = document.getElementById('mpConnected');
+      if (el) el.textContent = `Connected: ${mpEngine.clientConns.length + 1} / 8`;
+      const sb = document.getElementById('mpStartBtn');
+      if (sb) sb.classList.remove('hidden');
+    },
+    onPlayerLeft: () => {
+      const el = document.getElementById('mpConnected');
+      if (el && mpEngine) el.textContent = `Connected: ${mpEngine.clientConns.length + 1} / 8`;
+    },
+    onData: (data, client) => handleMpMessage(data, client)
+  });
+  const code = mpEngine.initHost();
+  const codeEl = document.getElementById('mpHostCode');
+  if (codeEl) { codeEl.classList.remove('hidden'); codeEl.textContent = `Room code: ${code.toUpperCase()}`; }
+  const sb = document.getElementById('mpStartBtn');
+  if (sb) sb.classList.remove('hidden');
+}
+
+function setupMpJoin(code) {
+  mpCleanup();
+  mpIsHost = false;
+  mpEngine = new MultiPeerEngine({
+    gamePrefix: 'racing',
+    maxPlayers: 8,
+    onStatus: (s) => {
+      const el = document.getElementById('mpStatus');
+      if (el) el.textContent = s;
+    },
+    onPlayerJoined: () => {},
+    onData: (data, client) => handleMpMessage(data, client)
+  });
+  mpEngine.initJoin(code);
+}
+
+function handleMpMessage(data, client) {
+  if (!data || !data.type) return;
+  if (data.type === '_SYS_ASSIGN_SLOT') return;
+  if (data.type === '_SYS_LOBBY_UPDATE') {
+    const el = document.getElementById('mpConnected');
+    if (el) el.textContent = `Connected: ${data.totalConnected} / ${data.maxPlayers}`;
+    return;
+  }
+  if (data.type === 'MP_START') {
+    mpMode = true;
+    isMenuOpen = false;
+    const mo = document.getElementById('mainMenuOverlay');
+    if (mo) mo.classList.add('hidden');
+    try { spawnAiGrid(0); } catch(e){}
+    loadCircuit(data.circuit || 'solaris');
+    toggleRacingLine(false);
+    repairAndResetDamage();
+    resetCarToStart();
+    setupRemoteCars(data.roster || []);
+    closeMpLobby();
+    return;
+  }
+  if (data.type === 'MP_STATE') {
+    const rc = remoteCars.find(r => r.playerIndex === data.playerIndex);
+    if (rc) {
+      rc.target = { x: data.x, z: data.z, yaw: data.yaw };
+    }
+    return;
+  }
+}
+
+function setupRemoteCars(roster) {
+  remoteCars.forEach(rc => { if (rc.visual && rc.visual.root) scene.remove(rc.visual.root); });
+  remoteCars = [];
+  const myIdx = mpEngine ? (mpEngine.myPlayerIndex || 0) : 0;
+  roster.forEach((p, i) => {
+    if (p.playerIndex === myIdx) return;
+    const color = MP_COLORS[i % MP_COLORS.length];
+    const visual = createGT3CarModel(color);
+    scene.add(visual.root);
+    remoteCars.push({ playerIndex: p.playerIndex, name: p.name || ('Player ' + (p.playerIndex+1)), visual, target: null, x:0, z:0, yaw:0 });
+  });
+}
+
+function startMpRace() {
+  if (!mpEngine || !mpEngine.isHost) return;
+  const roster = [{ playerIndex: 0, name: 'Host' }, ...mpEngine.clientConns.map(c => ({ playerIndex: c.playerIndex, name: c.name }))];
+  const circuit = (document.getElementById('menuCircuitSelect') || {}).value || 'solaris';
+  mpEngine.broadcast({ type: 'MP_START', circuit, roster });
+  handleMpMessage({ type: 'MP_START', circuit, roster }, null);
+}
+
+setTimeout(() => {
+  const btn = document.getElementById('mpLobbyBtn');
+  if (btn) btn.addEventListener('click', openMpLobby);
+  const closeBtn = document.getElementById('mpCloseBtn');
+  if (closeBtn) closeBtn.addEventListener('click', closeMpLobby);
+  const hostBtn = document.getElementById('mpHostBtn');
+  if (hostBtn) hostBtn.addEventListener('click', setupMpHost);
+  const joinBtn = document.getElementById('mpJoinBtn');
+  if (joinBtn) joinBtn.addEventListener('click', () => {
+    const code = (document.getElementById('mpJoinInput') || {}).value || '';
+    if (code.trim()) setupMpJoin(code.trim());
+  });
+  const startBtn = document.getElementById('mpStartBtn');
+  if (startBtn) startBtn.addEventListener('click', startMpRace);
+}, 0);
+
+function broadcastMpState() {
+  if (!mpMode || !mpEngine) return;
+  const now = performance.now();
+  if (now - mpLastBroadcast < 50) return;
+  mpLastBroadcast = now;
+  mpEngine.send({ type: 'MP_STATE', playerIndex: (mpEngine.myPlayerIndex || 0), x: car.x, z: car.z, yaw: car.yaw });
+}
+
+function updateRemoteCars(dt) {
+  remoteCars.forEach(rc => {
+    if (!rc.target) return;
+    const t = rc.target;
+    if (rc.x === 0 && rc.z === 0) { rc.x = t.x; rc.z = t.z; }
+    else { rc.x += (t.x - rc.x) * Math.min(1, dt * 8); rc.z += (t.z - rc.z) * Math.min(1, dt * 8); }
+    let dy = t.yaw - rc.yaw;
+    while (dy > Math.PI) dy -= 2*Math.PI;
+    while (dy < -Math.PI) dy += 2*Math.PI;
+    rc.yaw += dy * Math.min(1, dt * 10);
+    if (rc.visual && rc.visual.root) {
+      rc.visual.root.position.set(rc.x, 0, rc.z);
+      rc.visual.root.rotation.y = rc.yaw;
+    }
+  });
+}
+
 requestAnimationFrame(animate);
