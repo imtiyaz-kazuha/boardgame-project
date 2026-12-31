@@ -1202,7 +1202,7 @@ let showRacingLine = false;
 // It includes downforce-boosted brake force, aero drag and rolling resistance.
 function aiBrakeDecel(v) {
   // The AI plans with a small braking margin so it can finish braking before turn-in.
-  return carBrakeDecel(v) * 0.92;
+  return carBrakeDecel(v) * 0.96;
 }
 
 function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
@@ -1212,8 +1212,8 @@ function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
   for (let i = 0; i < n; i++) {
     const s = trackSamples[i];
     let v = s.lineVRef * speedScale;
-    // Ease off a little at sausage kerbs so the car tracks the line and never touches them.
-    if (s.hasSausageL || s.hasSausageR) v *= 0.88;
+    // Ease off at sausage kerbs so the car tracks the line and never touches them.
+    if (s.hasSausageL || s.hasSausageR) v *= 0.85;
     prof[i] = Math.max(5, Math.min(150, v));
   }
   for (let pass = 0; pass < 3; pass++) {
@@ -2618,7 +2618,7 @@ let aiCars = [];
 let aiSkillMultiplier = 1.0;
 
 // Grand Prix Event State Machine: 'race' | 'quali' | 'weekend'
-let sessionType = 'weekend'; // 'weekend', 'race', 'quali', 'hotlap'
+let sessionType = 'weekend'; // 'weekend', 'race', 'quali', 'hotlap', 'season'
 let damageMode = 'simulation'; // 'simulation' | 'arcade' (arcade = no damage)
 let sessionPhase = 'race'; // 'quali' or 'race'
 let qualiRemainingSec = 120; // 2 minutes shootout
@@ -2674,6 +2674,7 @@ function spawnAiGrid(count, customGridOrder = null) {
       brake: 0,
       mass: 1250, inertia: 2150, wheelbase: 2.75, cgFront: 1.34, cgRear: 1.41,
       wingLevel: 8, compound: 'soft', damageHealth: 100, engineAlive: true, handbrake: false, downforceN: 0,
+      tyreWear: 0, tyreGripScale: 1.0,
       targetLat: lanePref, attackCar: null, attackSide: 0, attackTimer: 0, diveTimer: 0,
       defendCar: null, defendSide: 0, defendTimer: 0,
       lanePref,
@@ -2696,7 +2697,7 @@ function spawnAiGrid(count, customGridOrder = null) {
     });
     const ai = aiCars[aiCars.length - 1];
     const pace = 0.98 + (i / Math.max(1, count)) * 0.08;
-    const commit = THREE.MathUtils.clamp(0.66 + (pace * aiSkillMultiplier - 0.88) * 0.77, 0.62, 0.82);
+    const commit = THREE.MathUtils.clamp(0.72 + (pace * aiSkillMultiplier - 0.88) * 0.85, 0.66, 0.88);
     ai.commit = commit;
     ai.vProf = buildAiSpeedProfile(trackSamples, totalTrackLength / TRACK_SAMPLES, Math.sqrt(commit * AI_TUNE.cornerGrip));
   }
@@ -2792,10 +2793,10 @@ function stepAiPhysics(dt) {
       if (sw.hasSausageL) sausL = true;
       if (sw.hasSausageR) sausR = true;
     }
-    const edgeL = halfWNow - (sausL ? 3.2 : 1.4);
-    const edgeR = halfWNow - (sausR ? 3.2 : 1.4);
-    const hardL = halfWNow - (sausL ? 3.1 : 1.0);
-    const hardR = halfWNow - (sausR ? 3.1 : 1.0);
+    const edgeL = halfWNow - (sausL ? 3.6 : 1.4);
+    const edgeR = halfWNow - (sausR ? 3.6 : 1.4);
+    const hardL = halfWNow - (sausL ? 3.5 : 1.0);
+    const hardR = halfWNow - (sausR ? 3.5 : 1.0);
 
     // ---------- Race awareness: cars ahead, behind, and alongside ----------
     let ahead = null, aheadGapM = Infinity, aheadLat = 0;
@@ -2943,6 +2944,12 @@ function stepAiPhysics(dt) {
     ai.targetLat = desiredLat;
     const steerOffset = desiredLat - nearest.sample.raceOffset;
 
+    // ---------- Tyre wear: cornering load and braking wear the tyres during the run ----------
+    const aiScrub = Math.min(1.3, Math.abs(ai.ayPrev || 0) / 18 + (ai.brake || 0) * 0.25);
+    const aiWearRate = TYRE_WEAR_RATE[ai.compound] || TYRE_WEAR_RATE.medium;
+    if (speedMs > 6) ai.tyreWear = Math.min(1, (ai.tyreWear || 0) + aiWearRate * (0.35 + aiScrub) * dt);
+    ai.tyreGripScale = 1 - TYRE_WEAR_GRIP * (ai.tyreWear || 0);
+
     // ---------- Steering: curvature control on the racing line ----------
     // Feed-forward from the line's own curvature plus a PD correction on the lateral and
     // heading error relative to the line. steerForCurvature() turns the commanded curvature
@@ -2967,6 +2974,7 @@ function stepAiPhysics(dt) {
     // ai.vProf holds this driver's corner limit plus the full-braking envelope of every
     // corner ahead. Brake only when the car is above that envelope.
     let wantBrake = 0.0;
+    let wantThrottle = 0.0;
     let vAllow;
     if (ai.vProf) {
       const iA = nearest.index, iB = (iA + 1) % TRACK_SAMPLES;
@@ -2979,6 +2987,8 @@ function stepAiPhysics(dt) {
       const sB = trackSamples[(nearest.index + 1) % TRACK_SAMPLES];
       vAllow = (sA.lineVRef + (sB.lineVRef - sA.lineVRef) * frac) * speedScale;
     }
+    // Worn tyres cut the corner speed the car can hold (the same grip loss as the player).
+    if (ai.tyreWear > 0) vAllow *= Math.sqrt(Math.max(0.5, 1 - TYRE_WEAR_GRIP * ai.tyreWear));
     const overSpeed = speedMs - vAllow;
     // Pedal = decel the profile asks for right now (envelope slope over this sample) + a
     // correction on the overspeed
@@ -2987,15 +2997,26 @@ function stepAiPhysics(dt) {
       const iA = nearest.index;
       profSlope = (ai.vProf[iA] - ai.vProf[(iA + 1) % TRACK_SAMPLES]) / (trackSamples[iA].lineSpacing || ds);
     }
-    const aNeed = profSlope * speedMs + 1.6 * overSpeed;
-    if (aNeed > 0.4) {
-      wantBrake = THREE.MathUtils.clamp(aNeed / aiBrakeDecel(speedMs), 0.12, 1.0);
+    const aNeed = profSlope * speedMs + 1.4 * overSpeed;
+    // Decel a car gets for free by lifting off the throttle (engine braking + aero drag +
+    // rolling resistance). Below this, the AI coasts instead of braking.
+    const coastCap = 1.0 + 0.45 * speedMs * speedMs / 1250;
+    if (aNeed > coastCap) {
+      const excess = aNeed - coastCap * 0.6;
+      wantBrake = THREE.MathUtils.clamp(excess / aiBrakeDecel(speedMs), 0.12, 1.0);
+      wantThrottle = 0.0;
+    } else if (aNeed > 0.6) {
+      // Coast: lift the throttle, do not brake.
+      wantBrake = 0.0;
+      wantThrottle = 0.0;
+    } else {
+      wantBrake = 0.0;
+      wantThrottle = 1.0;
     }
-    let wantThrottle = wantBrake > 0.02 ? 0.0 : 1.0;
     // Recover after a hit or a big slide: ease off and let steering catch the car
     const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
     if (yawError && !diving) {
-      wantThrottle = Math.min(wantThrottle, 0.55);
+      wantThrottle = Math.min(wantThrottle, 0.70);
     }
     ai.throttle = THREE.MathUtils.lerp(ai.throttle, wantThrottle, dt * 14);
     ai.brake = THREE.MathUtils.lerp(ai.brake, wantBrake, dt * 16);
@@ -3958,6 +3979,13 @@ function endQualifyingSession() {
   }
 
   const playerRank = allEntries.findIndex(e => e.isPlayer) + 1;
+  // Career record: a pole position adds to the saved totals.
+  if (playerRank === 1) {
+    const career = loadCareer();
+    career.poles += 1;
+    saveCareer(career);
+    updateCareerNote();
+  }
   if (subEl) {
     subEl.textContent = playerRank === 1 ? '🔥 POLE POSITION EARNED! Starting P1 on the Grand Prix Grid!' : `Qualifying finished: You qualified in P${playerRank}! Ready for the Grand Prix race?`;
   }
@@ -4013,6 +4041,263 @@ function startChampionshipRaceFromQuali() {
   car.lapStartTime = raceStartTime;
   document.getElementById('lapCountDisplay').textContent = `1 / ${targetRaceLaps}`;
   beginRaceStart();
+}
+
+// --- CHAMPIONSHIP SEASON ---
+// Five rounds, points for the top 10, and a standings table saved in this browser.
+// The standings decide the grid for each round. The player is 'YOU' in the table.
+const SEASON_KEY = 'imtiCorsaGT.season.v1';
+const SEASON_CALENDAR = ['solaris', 'monza', 'spa', 'interlagos', 'suzuka'];
+const SEASON_POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
+let seasonActive = false;
+let seasonState = null;
+
+function loadSeasonState() {
+  try {
+    const raw = localStorage.getItem(SEASON_KEY);
+    const st = raw ? JSON.parse(raw) : null;
+    if (!st || !Array.isArray(st.drivers) || typeof st.round !== 'number') return null;
+    if (!st.points || typeof st.points !== 'object') st.points = {};
+    if (!Array.isArray(st.results)) st.results = [];
+    st.laps = Math.max(1, parseInt(st.laps, 10) || 3);
+    st.aiSkill = parseFloat(st.aiSkill) || 1.0;
+    return st;
+  } catch (e) { return null; }
+}
+
+function saveSeasonState() {
+  try {
+    if (seasonState) localStorage.setItem(SEASON_KEY, JSON.stringify(seasonState));
+  } catch (e) {}
+}
+
+function createSeasonState(laps, aiSkill, aiCount) {
+  const driverCount = THREE.MathUtils.clamp(aiCount, 1, AI_NAMES.length);
+  const drivers = ['YOU', ...AI_NAMES.slice(0, driverCount)];
+  const points = {};
+  drivers.forEach(n => { points[n] = 0; });
+  return { v: 1, round: 0, laps: Math.max(1, laps), aiSkill, drivers, points, results: [] };
+}
+
+// Standings sorted by points, then wins, then best finish.
+function seasonStandings(st) {
+  const drivers = (st && Array.isArray(st.drivers)) ? st.drivers : [];
+  const rows = drivers.map(name => {
+    let best = 99, wins = 0;
+    (st.results || []).forEach(r => {
+      const i = Array.isArray(r.order) ? r.order.indexOf(name) : -1;
+      if (i >= 0) { best = Math.min(best, i + 1); if (i === 0) wins++; }
+    });
+    return { name, points: (st.points && typeof st.points[name] === 'number') ? st.points[name] : 0, best, wins };
+  });
+  rows.sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || (a.best - b.best) || (drivers.indexOf(a.name) - drivers.indexOf(b.name)));
+  return rows;
+}
+
+// Grid order for the next round, in the format spawnAiGrid expects.
+function seasonGridOrder(st) {
+  return seasonStandings(st).map(d => d.name === 'YOU'
+    ? { isPlayer: true, name: 'YOU' }
+    : { isAi: true, name: d.name, id: AI_NAMES.indexOf(d.name) + 1 });
+}
+
+// Status line in the menu under the session picker.
+function updateSeasonNote() {
+  const modeEl = document.getElementById('menuEventMode');
+  const box = document.getElementById('seasonBox');
+  const note = document.getElementById('seasonNote');
+  if (!box || !note || !modeEl) return;
+  // The hotlap note only applies to the hotlap session.
+  const hotNote = document.getElementById('hotlapNote');
+  if (hotNote) hotNote.classList.toggle('hidden', modeEl.value !== 'hotlap');
+  if (modeEl.value !== 'season') { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const total = SEASON_CALENDAR.length;
+  const st = loadSeasonState();
+  const tbl = document.getElementById('seasonTable');
+  if (!st) {
+    if (tbl) { tbl.innerHTML = ''; tbl.classList.add('hidden'); }
+    note.textContent = `New season: ${total} rounds (${SEASON_CALENDAR.map(k => (CIRCUITS[k] && CIRCUITS[k].name) || k).join(', ')}). Points go to the top 10, plus 1 for the fastest lap. The standings set the grid for each round.`;
+    return;
+  }
+  // Full standings table under the note.
+  if (tbl) {
+    tbl.innerHTML = seasonStandings(st).map((d, i) => `<div class="st-row${d.name === 'YOU' ? ' player' : ''}"><span class="st-pos">${i + 1}</span><span class="st-name">${d.name === 'YOU' ? 'YOU' : d.name}</span><span class="st-pts">${d.points}</span></div>`).join('');
+    tbl.classList.remove('hidden');
+  }
+  if (st.round >= total) {
+    note.textContent = 'Season complete. Press "Start a new season" to race again.';
+    return;
+  }
+  const nextKey = SEASON_CALENDAR[st.round];
+  const nextName = (CIRCUITS[nextKey] && CIRCUITS[nextKey].name) || nextKey;
+  note.textContent = `Round ${st.round + 1} of ${total}: ${nextName} (${st.laps} laps). The grid follows the standings.`;
+}
+
+function resetSeasonState() {
+  try { localStorage.removeItem(SEASON_KEY); } catch (e) {}
+  seasonState = null;
+  updateSeasonNote();
+}
+
+// Start (or continue) the championship at its current round.
+function startSeasonRound() {
+  initAudioIfAllowed();
+  let st = loadSeasonState();
+  if (st && st.round >= SEASON_CALENDAR.length) {
+    // The last season is complete: start a fresh one.
+    try { localStorage.removeItem(SEASON_KEY); } catch (e) {}
+    st = null;
+  }
+  if (!st) {
+    const lapsEl = document.getElementById('menuRaceLaps');
+    const skillEl = document.getElementById('menuAiSkill');
+    const countEl = document.getElementById('menuAiCount');
+    const laps = lapsEl ? parseInt(lapsEl.value, 10) : 3;
+    const skill = skillEl ? parseFloat(skillEl.value) : 1.0;
+    let count = countEl ? parseInt(countEl.value, 10) : 5;
+    if (count < 1) count = 3; // A season needs opponents.
+    st = createSeasonState(laps, skill, count);
+  }
+  seasonState = st;
+  seasonActive = true;
+  sessionType = 'season';
+  targetRaceLaps = st.laps;
+  aiSkillMultiplier = st.aiSkill;
+
+  const damageEl = document.getElementById('menuDamageMode');
+  damageMode = (damageEl && damageEl.value === 'arcade') ? 'arcade' : 'simulation';
+  const lineEl = document.getElementById('menuRacingLine');
+  const wantLine = lineEl ? (lineEl.value === 'on') : false;
+  const compoundEl = document.getElementById('menuCompound');
+  if (compoundEl && compoundEl.value) {
+    car.compound = compoundEl.value;
+    const badge = document.getElementById('compoundBadge');
+    if (badge) badge.textContent = car.compound.toUpperCase();
+  }
+  saveMenuSettings();
+  applyCarPaint((document.getElementById('menuCarColor') || {}).value);
+
+  const circuitKey = SEASON_CALENDAR[st.round];
+  loadCircuit(circuitKey);
+  toggleRacingLine(wantLine);
+
+  // The grid follows the championship standings. On round 1 the player starts on pole.
+  const order = seasonGridOrder(st);
+  const playerRank = Math.max(0, order.findIndex(e => e.isPlayer));
+  resetCarToStart(playerRank);
+  spawnAiGrid(st.drivers.length - 1, order);
+
+  sessionPhase = 'race';
+  document.body.classList.remove('hotlap-mode');
+  const towerBadge = document.getElementById('towerSessionBadge');
+  if (towerBadge) {
+    towerBadge.textContent = `ROUND ${st.round + 1}/${SEASON_CALENDAR.length}`;
+    towerBadge.className = 'tower-badge race';
+  }
+  const sessionLabel = document.getElementById('sessionModeLabel');
+  if (sessionLabel) sessionLabel.textContent = 'LAP';
+  document.getElementById('lapCountDisplay').textContent = `1 / ${targetRaceLaps}`;
+
+  isRaceFinished = false;
+  raceStartTime = performance.now();
+  car.lapStartTime = raceStartTime;
+
+  const finishModal = document.getElementById('chequeredModal');
+  if (finishModal) finishModal.classList.add('hidden');
+  const qualiModal = document.getElementById('qualiResultsModal');
+  if (qualiModal) qualiModal.classList.add('hidden');
+  const stallBanner = document.getElementById('engineStallBanner');
+  if (stallBanner) stallBanner.classList.add('hidden');
+  const fsBox = document.getElementById('finishSeason');
+  if (fsBox) fsBox.classList.add('hidden');
+  const againBtn = document.getElementById('finishRestartBtn');
+  if (againBtn) againBtn.textContent = '↺ Race Again';
+
+  isMenuOpen = false;
+  const menuEl = document.getElementById('mainMenuOverlay');
+  if (menuEl) menuEl.classList.add('hidden');
+  const resumeBtn = document.getElementById('resumeRaceBtn');
+  if (resumeBtn) resumeBtn.classList.remove('hidden');
+
+  saveSeasonState();
+  beginRaceStart();
+}
+
+// Award points for the round that just ended and show the standings in the finish modal.
+function showSeasonFinish(racers, title, sub, fastestLapName) {
+  const st = seasonState;
+  if (!st) return;
+  const roundIdx = st.round; // 0-based index of the round that just ended
+  const order = racers.map(r => (r.isPlayer ? 'YOU' : r.name));
+  order.forEach((name, i) => {
+    if (typeof st.points[name] !== 'number') st.points[name] = 0;
+    st.points[name] += SEASON_POINTS[i] || 0;
+  });
+  // One bonus point for the fastest lap of the round.
+  const bonusName = (fastestLapName && typeof st.points[fastestLapName] === 'number') ? fastestLapName : null;
+  if (bonusName) st.points[bonusName] += 1;
+  st.results.push({ circuit: currentCircuitKey, order, fastestLap: bonusName });
+  st.round = roundIdx + 1;
+  saveSeasonState();
+
+  const total = SEASON_CALENDAR.length;
+  const standings = seasonStandings(st);
+  const playerPos = racers.findIndex(r => r.isPlayer) + 1;
+  const gained = SEASON_POINTS[playerPos - 1] || 0;
+  const complete = st.round >= total;
+  const myStanding = Math.max(1, standings.findIndex(r => r.name === 'YOU') + 1);
+  const myPoints = (st.points && st.points.YOU) || 0;
+
+  const box = document.getElementById('finishSeason');
+  const head = document.getElementById('finishSeasonHead');
+  const table = document.getElementById('finishSeasonTable');
+  const againBtn = document.getElementById('finishRestartBtn');
+  if (box) box.classList.remove('hidden');
+  if (head) {
+    if (complete) {
+      const champ = standings[0];
+      head.textContent = (champ && champ.name === 'YOU')
+        ? `SEASON COMPLETE · YOU ARE THE CHAMPION with ${champ.points} pts`
+        : `SEASON COMPLETE · Champion: ${champ ? champ.name : '-'} (${champ ? champ.points : 0} pts) · You finished P${myStanding} with ${myPoints} pts`;
+    } else {
+      head.textContent = `Round ${roundIdx + 1} of ${total} done · You scored +${gained + (bonusName === 'YOU' ? 1 : 0)} pts (P${playerPos})${bonusName === 'YOU' ? ' with fastest lap' : ''} · P${myStanding} in the standings`;
+    }
+  }
+  if (table) {
+    table.innerHTML = standings.map((r, i) => {
+      const isP = r.name === 'YOU';
+      const roundPos = racers.findIndex(x => (x.isPlayer ? 'YOU' : x.name) === r.name);
+      const gainedNow = (roundPos >= 0 ? (SEASON_POINTS[roundPos] || 0) : 0) + (bonusName === r.name ? 1 : 0);
+      return `<div class="finish-row${isP ? ' player' : ''}">`
+        + `<span class="fr-pos">${i + 1}</span>`
+        + `<span class="fr-name">${isP ? 'YOU' : r.name}</span>`
+        + `<span class="fr-gap">${r.points} pts${gainedNow ? ` (+${gainedNow})` : ''}</span></div>`;
+    }).join('');
+  }
+  if (complete) {
+    if (title) {
+      if (standings[0] && standings[0].name === 'YOU') {
+        title.textContent = '🏆 SEASON CHAMPION!';
+        title.className = 'modal-title win';
+        if (sub) sub.textContent = 'YOU WIN THE CHAMPIONSHIP!';
+        // Career record: a season title adds to the saved totals.
+        const career = loadCareer();
+        career.titles += 1;
+        saveCareer(career);
+        updateCareerNote();
+      } else {
+        title.textContent = `SEASON COMPLETE — P${myStanding} IN THE CHAMPIONSHIP`;
+        title.className = 'modal-title plain';
+        if (sub) sub.textContent = `${standings[0] ? standings[0].name : 'The AI'} takes the title.`;
+      }
+    }
+    if (againBtn) againBtn.textContent = '↺ New Season';
+  } else {
+    const nextKey = SEASON_CALENDAR[st.round];
+    const nextName = (CIRCUITS[nextKey] && CIRCUITS[nextKey].name) || nextKey;
+    if (againBtn) againBtn.textContent = `Next Round: ${nextName} →`;
+  }
 }
 
 function triggerChequeredFlag() {
@@ -4080,17 +4365,17 @@ function triggerChequeredFlag() {
   if (car.bestLapMs && car.bestLapMs <= fastestAiBest) sub.textContent += ' · FASTEST LAP';
 
   // Full final classification: every car in finishing order with the gap to the winner.
+  const racers = [
+    { isPlayer: true, name: 'YOU', score: car.laps + raceProgressT(car), color: '#f59e0b' },
+    ...aiCars.map(ai => ({
+      name: ai.name,
+      score: ai.laps + raceProgressT(ai),
+      color: '#' + ((ai.visual && ai.visual.paintMat) ? ai.visual.paintMat.color.getHexString() : '38bdf8')
+    }))
+  ];
+  racers.sort((a, b) => b.score - a.score);
   const classEl = document.getElementById('finishClassification');
   if (classEl) {
-    const racers = [
-      { isPlayer: true, name: 'YOU', score: car.laps + raceProgressT(car), color: '#f59e0b' },
-      ...aiCars.map(ai => ({
-        name: ai.name,
-        score: ai.laps + raceProgressT(ai),
-        color: '#' + ((ai.visual && ai.visual.paintMat) ? ai.visual.paintMat.color.getHexString() : '38bdf8')
-      }))
-    ];
-    racers.sort((a, b) => b.score - a.score);
     const winScore = racers[0].score;
     classEl.innerHTML = racers.map((r, i) => {
       const gapM = (winScore - r.score) * totalTrackLength;
@@ -4100,6 +4385,36 @@ function triggerChequeredFlag() {
         + `<span class="fr-name"><i class="tr-dot" style="background:${r.color}"></i>${r.name}</span>`
         + `<span class="fr-gap">${gapStr}</span></div>`;
     }).join('');
+  }
+
+  // Championship season: award points, update the standings and show the table.
+  // Find the fastest lap of the round first: it earns one bonus point in a season.
+  let fastestLapMs = (car.bestLapMs && car.bestLapMs > 0) ? car.bestLapMs : Infinity;
+  let fastestLapName = fastestLapMs < Infinity ? 'YOU' : null;
+  aiCars.forEach(ai => {
+    if (ai.bestLapMs && ai.bestLapMs > 0 && ai.bestLapMs < fastestLapMs) {
+      fastestLapMs = ai.bestLapMs;
+      fastestLapName = ai.name;
+    }
+  });
+  // Career record: add this race to the saved totals.
+  const career = loadCareer();
+  career.starts += 1;
+  if (finalPos === 1) career.wins += 1;
+  if (finalPos <= 3) career.podiums += 1;
+  if (fastestLapName === 'YOU') career.fastestLaps += 1;
+  career.km += (totalTrackLength * Math.max(1, targetRaceLaps)) / 1000;
+  saveCareer(career);
+  updateCareerNote();
+
+  const finishCard = document.querySelector('#chequeredModal .modal-card');
+  if (seasonActive && seasonState) {
+    if (finishCard) finishCard.classList.add('season-finish');
+    showSeasonFinish(racers, title, sub, fastestLapName);
+  } else {
+    if (finishCard) finishCard.classList.remove('season-finish');
+    const fsBox = document.getElementById('finishSeason');
+    if (fsBox) fsBox.classList.add('hidden');
   }
 
   modal.classList.remove('hidden');
@@ -4114,9 +4429,16 @@ const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
 const TYRE_START_TEMP = { soft: 80, medium: 78, hard: 76, drift: 64 };
 const TYRE_TARGET_TEMP = { soft: 88, medium: 92, hard: 96, drift: 82 };
 
+// Tyre wear (player and AI): 0 = new, 1 = fully worn. Wear grows with time on the tyres
+// and faster with slides, wheelspin and lockups. Soft wears fastest, hard slowest.
+// Grip falls in a straight line to TYRE_WEAR_GRIP less at 100% wear.
+const TYRE_WEAR_RATE = { soft: 0.0020, medium: 0.0014, hard: 0.00095, drift: 0.0022 }; // wear per second
+const TYRE_WEAR_GRIP = 0.14;
+
 function resetTyreTemps() {
   const start = TYRE_START_TEMP[car.compound] || 78;
   car.tires.forEach((t, i) => { t.temp = start + (i >= 2 ? 2 : 0); t.slip = 0; });
+  car.tyreWear = 0;
   car.tyreGripScale = 1.0;
 }
 
@@ -4145,7 +4467,13 @@ function updateTyreTemps(c, dyn, dt, speedMs) {
     c.tires[2].temp -= sideShift; c.tires[3].temp += sideShift;
   }
   const avg = (c.tires[0].temp + c.tires[1].temp + c.tires[2].temp + c.tires[3].temp) / 4;
-  c.tyreGripScale = tyreGripFromTemp(avg);
+
+  // Wear: clean driving wears the tyres slowly; slides, wheelspin and lockups wear them faster.
+  const scrub = Math.min(1.4, Math.abs(dyn.slipAngleF) * 2.2 + Math.abs(dyn.slipAngleR) * 2.6
+    + (c.wheelSpin || 0) * 1.3 + (c.lockupF ? 0.5 : 0) + (c.lockupR ? 0.5 : 0));
+  const wearRate = TYRE_WEAR_RATE[c.compound] || TYRE_WEAR_RATE.medium;
+  if (speedMs > 6) c.tyreWear = Math.min(1, (c.tyreWear || 0) + wearRate * (0.35 + scrub) * dt);
+  c.tyreGripScale = tyreGripFromTemp(avg) * (1 - TYRE_WEAR_GRIP * (c.tyreWear || 0));
 }
 
 // Car parameters for the two-axle dynamics model.
@@ -4174,7 +4502,7 @@ const CAR_PHYS = {
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 0.95, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+const AI_TUNE = { cornerGrip: 0.985, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
 
 function engineTorqueAt(rpm) {
   const x = (rpm - CAR_PHYS.torquePeakRpm) / CAR_PHYS.torqueSpan;
@@ -4693,17 +5021,23 @@ function stepPlayerPhysics(dt) {
     // A real lap takes more than 5 seconds. This blocks reset and teleport glitches.
     if (lapTime > 5000) {
       const record = saveLapRecord(currentCircuitKey, lapTime);
+      // Sector marks: purple for a new circuit sector record, green for a new session best.
+      let sectorMarks = null;
+      if (splits) {
+        if (!car.bestSectorsMs) car.bestSectorsMs = [null, null, null];
+        sectorMarks = updateSectorRecords(currentCircuitKey, splits, car.bestSectorsMs).marks;
+      }
       if (record.isNew) {
         saveTrackGhost(currentCircuitKey, lapTime, car.lapTrace, car.lapPath);
-        showLapToast('NEW TRACK RECORD', lapTime, 'record', splits, deltaToPrevBest);
+        showLapToast('NEW TRACK RECORD', lapTime, 'record', splits, deltaToPrevBest, sectorMarks);
         playBeep(1040, 0.12, 0.12, 'triangle');
         setTimeout(() => playBeep(1320, 0.2, 0.12, 'triangle'), 120);
         updateTrackRecordNote();
       } else if (isSessionBest) {
-        showLapToast('PERSONAL BEST', lapTime, 'best', splits, deltaToPrevBest);
+        showLapToast('PERSONAL BEST', lapTime, 'best', splits, deltaToPrevBest, sectorMarks);
         playBeep(880, 0.1, 0.09, 'triangle');
       } else {
-        showLapToast('LAP COMPLETE', lapTime, 'plain', splits, deltaToPrevBest);
+        showLapToast('LAP COMPLETE', lapTime, 'plain', splits, deltaToPrevBest, sectorMarks);
       }
     }
     car.lapStartTime = nowMs;
@@ -5088,6 +5422,18 @@ function updateVisualsAndHUD(dt) {
     }
   });
 
+  // Tyre life bar: 100% is new, 0% is fully worn.
+  const wearFill = document.getElementById('tyreWearFill');
+  const wearText = document.getElementById('tyreWearText');
+  if (wearFill && wearText) {
+    const life = Math.max(0, Math.min(100, Math.round((1 - (car.tyreWear || 0)) * 100)));
+    const wearState = life < 15 ? ' crit' : life < 40 ? ' warn' : '';
+    wearFill.style.width = `${life}%`;
+    wearFill.className = 'tyre-wear-fill' + wearState;
+    wearText.textContent = `${life}%`;
+    wearText.className = 'tyre-wear-text' + wearState;
+  }
+
   // Telemetry notices: ERS empty and tyres running too hot.
   const ersLowNow = car.ersBattery <= 0.5;
   if (ersLowNow && !lastErsLowNotice && !isMenuOpen && !isRaceFinished) showRaceNotice('ERS EMPTY · HARVEST ON BRAKING', 'plain');
@@ -5096,6 +5442,11 @@ function updateVisualsAndHUD(dt) {
     lastTyreHotNoticeAt = performance.now();
     showRaceNotice('TYRES HOT · EASE THE SLIDE', 'plain');
   }
+  // Tyres near the end of their life: warn once, with a long cooldown.
+  if (car.tyreWear > 0.85 && !lastTyreWornNotice && !isMenuOpen && !isRaceFinished) {
+    showRaceNotice('TYRES WORN · GRIP IS LOW', 'plain');
+  }
+  lastTyreWornNotice = car.tyreWear > 0.85;
 
   if (gCtx) {
     gCtx.clearRect(0, 0, 80, 80);
@@ -5263,6 +5614,33 @@ function restoreMenuSettings() {
   } catch (e) {}
 }
 
+// --- CAREER RECORD (saved in this browser across all sessions) ---
+const CAREER_KEY = 'imtiCorsaGT.career.v1';
+
+function loadCareer() {
+  try {
+    const d = JSON.parse(localStorage.getItem(CAREER_KEY) || 'null');
+    const c = (d && typeof d === 'object') ? d : {};
+    return { starts: c.starts || 0, wins: c.wins || 0, podiums: c.podiums || 0, poles: c.poles || 0, fastestLaps: c.fastestLaps || 0, titles: c.titles || 0, km: c.km || 0 };
+  } catch (e) { return { starts: 0, wins: 0, podiums: 0, poles: 0, fastestLaps: 0, titles: 0, km: 0 }; }
+}
+
+function saveCareer(c) {
+  try { localStorage.setItem(CAREER_KEY, JSON.stringify(c)); } catch (e) {}
+}
+
+function updateCareerNote() {
+  const el = document.getElementById('careerNote');
+  if (!el) return;
+  const c = loadCareer();
+  if (c.starts + c.poles + c.titles === 0) {
+    el.textContent = 'Career: no races yet. Race finishes, wins, poles and titles add up here.';
+    return;
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  el.textContent = `Career: ${plural(c.starts, 'race', 'races')} · ${plural(c.wins, 'win', 'wins')} · ${plural(c.podiums, 'podium', 'podiums')} · ${plural(c.poles, 'pole', 'poles')} · ${plural(c.fastestLaps, 'fastest lap', 'fastest laps')} · ${plural(c.titles, 'title', 'titles')} · ${Math.round(c.km)} km`;
+}
+
 // --- SECTOR TIMING AND LIVE DELTA ---
 // The best lap of a session is saved as a trace: the time at each point around the lap.
 // The HUD compares the current lap against that trace for a live delta.
@@ -5341,6 +5719,47 @@ function saveLapRecord(circuitKey, ms) {
   return { isNew: true, prevMs: prev ? prev.ms : null };
 }
 
+// --- SECTOR RECORDS (best time in each third of the lap, saved per circuit) ---
+const SECTOR_RECORD_KEY = 'imtiCorsaGT.sectors.v1';
+
+function loadSectorRecords() {
+  try {
+    const raw = localStorage.getItem(SECTOR_RECORD_KEY);
+    const data = raw ? JSON.parse(raw) : {};
+    return (data && typeof data === 'object') ? data : {};
+  } catch (e) { return {}; }
+}
+
+function getSectorRecords(circuitKey) {
+  const rec = loadSectorRecords()[circuitKey];
+  return (Array.isArray(rec) && rec.length === 3) ? rec.map(v => (typeof v === 'number' && v > 0 ? v : null)) : [null, null, null];
+}
+
+// Compare the three sector times with the circuit sector records and the session best.
+// marks: 'purple' = new circuit sector record, 'green' = new session best sector, 'plain' = slower.
+// sessionBest is the car's best sector array and is updated in place.
+function updateSectorRecords(circuitKey, splits, sessionBest) {
+  const rec = getSectorRecords(circuitKey);
+  const marks = [];
+  let changed = false;
+  splits.forEach((v, i) => {
+    if (typeof v !== 'number' || v <= 0) { marks.push('plain'); return; }
+    const ms = Math.round(v);
+    if (!rec[i] || ms < rec[i]) { rec[i] = ms; marks.push('purple'); changed = true; }
+    else if (!sessionBest[i] || ms < sessionBest[i]) marks.push('green');
+    else marks.push('plain');
+    if (!sessionBest[i] || ms < sessionBest[i]) sessionBest[i] = ms;
+  });
+  if (changed) {
+    try {
+      const all = loadSectorRecords();
+      all[circuitKey] = rec;
+      localStorage.setItem(SECTOR_RECORD_KEY, JSON.stringify(all));
+    } catch (e) {}
+  }
+  return { marks, records: rec };
+}
+
 function updateTrackRecordNote(key) {
   const el = document.getElementById('trackRecordNote');
   if (!el) return;
@@ -5351,6 +5770,8 @@ function updateTrackRecordNote(key) {
   if (spec.sub) bits.push(spec.sub);
   if (spec._lengthM) bits.push(`${(spec._lengthM / 1000).toFixed(2)} km`);
   bits.push(rec ? `lap record ${formatLapTime(rec.ms)}` : 'no lap record yet');
+  const sr = getSectorRecords(ck);
+  if (sr.some(v => v)) bits.push(`best sectors ${sr.map(v => v ? (v / 1000).toFixed(3) : '--').join(' / ')}`);
   el.textContent = `${spec.name} · ${bits.join(' · ')}`;
 }
 
@@ -5375,9 +5796,10 @@ function showRaceNotice(text, kind) {
 
 let lastErsLowNotice = false;
 let lastTyreHotNoticeAt = 0;
+let lastTyreWornNotice = false;
 
 let lapToastTimer = null;
-function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs) {
+function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs, sectorMarks) {
   const el = document.getElementById('lapToast');
   if (!el) return;
   const k = document.getElementById('lapToastKicker');
@@ -5386,9 +5808,14 @@ function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs) {
   if (t) t.textContent = formatLapTime(timeMs);
   const sec = document.getElementById('lapToastSectors');
   if (sec) {
-    sec.textContent = (sectorSplits && sectorSplits.every(v => typeof v === 'number' && v > 0))
-      ? sectorSplits.map((v, i) => `S${i + 1} ${(v / 1000).toFixed(3)}`).join('  ·  ')
-      : '';
+    if (sectorSplits && sectorSplits.every(v => typeof v === 'number' && v > 0)) {
+      sec.innerHTML = sectorSplits.map((v, i) => {
+        const m = (sectorMarks && sectorMarks[i]) || 'plain';
+        return `<span class="sec ${m}">S${i + 1} ${(v / 1000).toFixed(3)}</span>`;
+      }).join('<span class="sec-sep">·</span>');
+    } else {
+      sec.textContent = '';
+    }
   }
   const dl = document.getElementById('lapToastDelta');
   if (dl) {
@@ -5418,6 +5845,10 @@ let raceStartHold = 1.0;       // random pause after the fifth light
 let raceStartLightsOn = 0;
 let raceStartPenalty = 0;
 let raceStartJump = false;
+// Launch reaction: ms from lights out until the driver asks for throttle.
+let raceReactionMs = null;
+let raceReactionPending = false;
+let raceReactionShown = false;
 
 function setGantryLights(onCount) {
   startGantryLights.forEach((lamp, i) => {
@@ -5448,6 +5879,9 @@ function beginRaceStart() {
   raceStartHold = 0.5 + Math.random() * 1.1;
   raceStartPenalty = 0;
   raceStartJump = false;
+  raceReactionMs = null;
+  raceReactionPending = false;
+  raceReactionShown = false;
   car.vx = 0; car.vz = 0; car.yawRate = 0;
   car.throttle = 0; car.brake = 1.0; car.gear = 1;
   car.drsActive = false; car.ersActive = false;
@@ -5466,8 +5900,32 @@ function cancelRaceStart() {
   raceStartLightsOn = 0;
   raceStartPenalty = 0;
   raceStartJump = false;
+  raceReactionPending = false;
   setGantryLights(0);
   hideStartLightsUI();
+}
+
+// Runs every frame. Times the launch, then shows the reaction as a race notice
+// after the start lights have gone away. A jump start keeps its own message.
+function updateStartReaction() {
+  if (!raceReactionPending) return;
+  const since = performance.now() - raceStartTime;
+  if (raceReactionMs === null) {
+    if (car.throttle > 0.35 || (car.vx * car.vx + car.vz * car.vz) > 0.04) {
+      raceReactionMs = Math.max(0, Math.round(since));
+    } else if (since > 6000) {
+      raceReactionPending = false;
+      return;
+    }
+  }
+  if (raceReactionMs !== null && !raceReactionShown && since > 950) {
+    raceReactionPending = false;
+    raceReactionShown = true;
+    car.lastReactionMs = raceReactionMs;
+    const rt = (raceReactionMs / 1000).toFixed(3);
+    const grade = raceReactionMs <= 350 ? 'GREAT START' : raceReactionMs <= 650 ? 'GOOD START' : 'CLEAN START';
+    showRaceNotice(`REACTION ${rt}s · ${grade}`, raceReactionMs <= 350 ? 'record' : 'plain');
+  }
 }
 
 function updateRaceStart(dt) {
@@ -5497,6 +5955,9 @@ function updateRaceStart(dt) {
       raceStartPenalty = raceStartJump ? START_JUMP_HOLD : 0;
       raceStartState = 'out';
       raceStartTimer = 0;
+      raceReactionMs = null;
+      raceReactionShown = false;
+      raceReactionPending = !raceStartJump;
       car.brake = 0;
       setGantryLights(0);
       playBeep(880, 0.3, 0.16, 'triangle');
@@ -5541,6 +6002,8 @@ function toggleMainMenu() {
   document.getElementById('resumeRaceBtn').classList.remove('hidden');
   const restartBtn = document.getElementById('restartSessionBtn');
   if (restartBtn) restartBtn.classList.remove('hidden');
+  updateSeasonNote();
+  updateCareerNote();
 }
 
 let isPitFreezing = false;
@@ -5614,6 +6077,14 @@ function repairAndResetDamage() {
 
 function startConfiguredRaceSession() {
   initAudioIfAllowed();
+
+  // Championship mode runs the season calendar, not the circuit picker.
+  const modePickEl = document.getElementById('menuEventMode');
+  if (modePickEl && modePickEl.value === 'season') {
+    startSeasonRound();
+    return;
+  }
+  seasonActive = false;
 
   const circuitEl = document.getElementById('menuCircuitSelect');
   const chosen = circuitEl ? circuitEl.value : 'solaris';
@@ -5694,6 +6165,12 @@ function startConfiguredRaceSession() {
 
   const finishModal = document.getElementById('chequeredModal');
   if (finishModal) finishModal.classList.add('hidden');
+  const finishCardEl = document.querySelector('#chequeredModal .modal-card');
+  if (finishCardEl) finishCardEl.classList.remove('season-finish');
+  const finishSeasonBox = document.getElementById('finishSeason');
+  if (finishSeasonBox) finishSeasonBox.classList.add('hidden');
+  const finishAgainBtn = document.getElementById('finishRestartBtn');
+  if (finishAgainBtn) finishAgainBtn.textContent = '↺ Race Again';
 
   const qualiModal = document.getElementById('qualiResultsModal');
   if (qualiModal) qualiModal.classList.add('hidden');
@@ -5728,9 +6205,9 @@ function cycleCamera() {
   document.getElementById('cameraBtn').textContent = `Cam · ${names[cameraMode]}`;
 }
 
-function resetCarToStart() {
-  // Player takes grid slot 0 (pole) behind the start/finish line.
-  const slot = gridSlot(0);
+function resetCarToStart(gridRank = 0) {
+  // Player takes the given grid slot. Slot 0 is pole, just behind the start/finish line.
+  const slot = gridSlot(gridRank);
   const s = trackSamples[slot.idx];
   const pos = s.pt.clone().addScaledVector(s.right, slot.lane);
   car.x = pos.x; car.y = s.pt.y; car.z = pos.z;
@@ -5746,6 +6223,7 @@ function resetCarToStart() {
   car.progressT = s.t;
   car.bestLapMs = null; car.lastLapMs = null; car.topSpeedKmh = 0;
   car.bestTrace = null; car.bestPath = null; car.wrongWayTimer = 0;
+  car.bestSectorsMs = [null, null, null];
   resetLapTiming();
   // Hotlap: race the saved track record ghost from the first lap.
   if (sessionType === 'hotlap') {
@@ -5783,8 +6261,14 @@ document.getElementById('closeGarageBtn').addEventListener('click', () => {
 });
 
 document.getElementById('finishRestartBtn').addEventListener('click', () => {
+  // In a season this starts the next round (or a fresh season after the last round).
+  if (sessionType === 'season') { startSeasonRound(); return; }
   startConfiguredRaceSession();
 });
+const eventModeSel = document.getElementById('menuEventMode');
+if (eventModeSel) eventModeSel.addEventListener('change', updateSeasonNote);
+const seasonResetBtn = document.getElementById('seasonResetBtn');
+if (seasonResetBtn) seasonResetBtn.addEventListener('click', resetSeasonState);
 document.getElementById('finishMenuBtn').addEventListener('click', () => {
   document.getElementById('chequeredModal').classList.add('hidden');
   toggleMainMenu();
@@ -5886,10 +6370,14 @@ async function initGame() {
   initCloudsAndFog();
   initHDRIEnvironment();
   restoreMenuSettings();
+  updateSeasonNote();
+  updateCareerNote();
   applyCarPaint((document.getElementById('menuCarColor') || {}).value);
   const savedTier = (document.getElementById('menuGraphicsTier') || {}).value || 'auto';
   applyGraphicsTier(savedTier);
   loadCircuit((document.getElementById('menuCircuitSelect') || {}).value || 'solaris');
+  // Apply the saved racing line choice to the scene before the first session.
+  toggleRacingLine((document.getElementById('menuRacingLine') || {}).value === 'on');
   resetCarToStart();
   spawnAiGrid(5);
   requestAnimationFrame(animate);
@@ -5955,6 +6443,7 @@ function animate(now) {
     }
   }
 
+  updateStartReaction();
   updateSmokePuffs(dt);
   updateSparkParticles(dt);
   if (mpMode) { broadcastMpState(); updateRemoteCars(dt); }
@@ -6048,6 +6537,7 @@ function handleMpMessage(data, client) {
     mpMode = true;
     isMenuOpen = false;
     isRaceFinished = false;
+    seasonActive = false;
     sessionType = 'race';
     sessionPhase = 'race';
     cancelRaceStart();
