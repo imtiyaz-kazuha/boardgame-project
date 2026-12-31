@@ -3206,6 +3206,7 @@ function setupErgonomicMultiTouch() {
     { id: 'touchBrake', prop: 'brake', isToggle: false },
     { id: 'touchLeft', prop: 'left', isToggle: false },
     { id: 'touchRight', prop: 'right', isToggle: false },
+    { id: 'touchHandbrake', prop: 'handbrake', isToggle: false },
     {
       id: 'touchDrs',
       isToggle: true,
@@ -3286,10 +3287,89 @@ function setupErgonomicMultiTouch() {
 
 setupErgonomicMultiTouch();
 
+// --- INPUT DEVICE MODE (PC vs touch) ---
+// A narrow PC window must keep the desktop HUD telemetry and must not show touch pedals.
+// The touch layout turns on for touch-first devices, or as soon as a real touch arrives.
+function isTouchDevice() {
+  const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  const noHover = window.matchMedia && window.matchMedia('(hover: none)').matches;
+  const hasTouch = (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
+  return !!coarse || (!!noHover && hasTouch);
+}
+function applyInputModeClass() {
+  const sel = document.getElementById('menuTouchControls');
+  const pref = sel ? sel.value : 'auto';
+  const touch = pref === 'on' ? true : pref === 'off' ? false : isTouchDevice();
+  document.body.classList.toggle('touch-mode', touch);
+}
+applyInputModeClass();
+window.addEventListener('touchstart', () => {
+  const sel = document.getElementById('menuTouchControls');
+  if (sel && sel.value === 'off') return;
+  if (!document.body.classList.contains('touch-mode')) document.body.classList.add('touch-mode');
+}, { passive: true, capture: true });
+const coarseQuery = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+if (coarseQuery) {
+  if (coarseQuery.addEventListener) coarseQuery.addEventListener('change', applyInputModeClass);
+  else if (coarseQuery.addListener) coarseQuery.addListener(applyInputModeClass);
+}
+
+// --- FULLSCREEN + CONTROLS HELP ---
+const fullscreenBtn = document.getElementById('fullscreenBtn');
+function syncFullscreenBtn() {
+  if (!fullscreenBtn) return;
+  const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  fullscreenBtn.textContent = on ? '⛶ Exit' : '⛶ Full';
+}
+function toggleFullscreen() {
+  const el = document.documentElement;
+  const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  if (on) {
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+  } else if (el.requestFullscreen) {
+    el.requestFullscreen().catch(() => {});
+  } else if (el.webkitRequestFullscreen) {
+    el.webkitRequestFullscreen();
+  }
+  setTimeout(syncFullscreenBtn, 120);
+}
+if (fullscreenBtn) fullscreenBtn.addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', syncFullscreenBtn);
+
+function toggleControlsHelp(forceShow) {
+  const modal = document.getElementById('controlsModal');
+  if (!modal) return;
+  const show = typeof forceShow === 'boolean' ? forceShow : modal.classList.contains('hidden');
+  modal.classList.toggle('hidden', !show);
+  if (show && document.activeElement && document.activeElement.blur) document.activeElement.blur();
+}
+const helpBtn = document.getElementById('helpBtn');
+if (helpBtn) helpBtn.addEventListener('click', () => toggleControlsHelp(true));
+const controlsCloseBtn = document.getElementById('controlsCloseBtn');
+if (controlsCloseBtn) controlsCloseBtn.addEventListener('click', () => toggleControlsHelp(false));
+
+// A mouse click should not leave a HUD button focused, or Space/Enter would press it again.
+document.addEventListener('click', (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+  if (btn) btn.blur();
+});
+
 window.addEventListener('keydown', (e) => {
+  const tag = (e.target && e.target.tagName) || '';
+  const isFormField = tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA';
+  if (e.code === 'Escape') {
+    const helpModal = document.getElementById('controlsModal');
+    const garage = document.getElementById('garageModal');
+    if (helpModal && !helpModal.classList.contains('hidden')) { toggleControlsHelp(false); return; }
+    if (garage && !garage.classList.contains('hidden')) { garage.classList.add('hidden'); return; }
+    toggleMainMenu();
+    return;
+  }
+  if (isFormField) return;
   keys[e.code] = true;
-  if (e.code === 'Escape') toggleMainMenu();
   if (isMenuOpen || isRaceFinished) return;
+  if (e.code === 'Space') e.preventDefault();
   if (e.code === 'KeyX' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
     if (car.drsAvailable && car.brake < 0.05) car.drsActive = !car.drsActive;
   }
@@ -3299,6 +3379,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyC') cycleCamera();
   if (e.code === 'KeyR') resetCarToTrack();
   if (e.code === 'KeyL') toggleRacingLine();
+  if (e.code === 'KeyF') toggleFullscreen();
+  if (e.code === 'KeyH') toggleControlsHelp();
   if (e.code === 'Tab') {
     e.preventDefault();
     document.getElementById('garageModal').classList.toggle('hidden');
@@ -3419,9 +3501,10 @@ function pollWheel() {
   if (wheelState.throttle < 0.03) wheelState.throttle = 0;
   if (wheelState.brake < 0.03) wheelState.brake = 0;
 
-  // Buttons: A = DRS, B = ERS, Y = camera, X = reset car to the track.
+  // Buttons: A = DRS, B = ERS, Y = camera, X = reset car to the track, LB = handbrake.
   const pressed = (i) => !!(btns[i] && (btns[i].pressed || btns[i].value > 0.5));
   const justPressed = (i) => pressed(i) && !wheelPrevButtons[i];
+  wheelState.handbrake = pressed(4) ? 1 : 0;
   if (!isMenuOpen && !isRaceFinished) {
     if (justPressed(0) && car.drsAvailable && car.brake < 0.05) car.drsActive = !car.drsActive;
     if (justPressed(1) && car.ersBattery > 2) car.ersActive = !car.ersActive;
@@ -4836,7 +4919,7 @@ function stepPlayerPhysics(dt) {
 
   car.throttle = THREE.MathUtils.lerp(car.throttle, wantThrottle, dt * 14);
   car.brake    = THREE.MathUtils.lerp(car.brake, targetBrake, dt * 16);
-  car.handbrake = false;
+  car.handbrake = !!(keys['Space'] || touchState.handbrake || wheelState.handbrake);
 
   const speedMs = Math.hypot(car.vx, car.vz);
   const sinY = Math.sin(car.yaw);
@@ -5407,6 +5490,20 @@ function updateVisualsAndHUD(dt) {
   aiCars.forEach(ai => { if ((ai.laps + raceProgressT(ai)) > pScore) pos++; });
   document.getElementById('racePosDisplay').textContent = `P${pos}/${aiCars.length + 1}`;
 
+  // Race-control notice when the player gains or loses a place on track.
+  const posNoticeOn = aiCars.length > 0 && !isMenuOpen && !isRaceFinished && raceStartState === 'none'
+    && sessionType !== 'hotlap' && sessionPhase === 'race';
+  if (posNoticeOn) {
+    if (lastPlayerPos !== null && pos !== lastPlayerPos && performance.now() - lastPosNoticeAt > 1800) {
+      const gained = pos < lastPlayerPos;
+      lastPosNoticeAt = performance.now();
+      showRaceNotice(gained ? `POSITION GAINED · P${pos}` : `POSITION LOST · P${pos}`, gained ? 'record' : 'plain');
+    }
+    lastPlayerPos = pos;
+  } else {
+    lastPlayerPos = null;
+  }
+
   // --- LIVE INTERVAL TIMING TOWER UPDATE ---
   updateLeaderboardTimingTower();
 
@@ -5586,7 +5683,15 @@ function saveMenuSettings() {
       racingLine: get('menuRacingLine'),
       damageMode: get('menuDamageMode'),
       graphicsTier: get('menuGraphicsTier'),
-      carColor: get('menuCarColor')
+      carColor: get('menuCarColor'),
+      touchControls: get('menuTouchControls'),
+      setup: {
+        steerLock: get('setupSteerLock'),
+        trailAssist: get('setupTrailAssist'),
+        wing: get('setupWing'),
+        susp: get('setupSusp'),
+        brakeBias: get('setupBrakeBias')
+      }
     };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
   } catch (e) {}
@@ -5613,6 +5718,25 @@ function restoreMenuSettings() {
     setSelect('menuDamageMode', d.damageMode);
     setSelect('menuGraphicsTier', d.graphicsTier);
     setSelect('menuCarColor', d.carColor);
+    setSelect('menuTouchControls', d.touchControls);
+    applyInputModeClass();
+    // Garage setup sliders are saved too, so a tuned car stays tuned after a reload.
+    if (d.setup && typeof d.setup === 'object') {
+      const setSlider = (id, value) => {
+        const el = document.getElementById(id);
+        if (!el || value === undefined || value === null) return;
+        const n = Number(value);
+        if (!Number.isFinite(n)) return;
+        const lo = parseFloat(el.min), hi = parseFloat(el.max);
+        el.value = String(Math.min(hi, Math.max(lo, n)));
+      };
+      setSlider('setupSteerLock', d.setup.steerLock);
+      setSlider('setupTrailAssist', d.setup.trailAssist);
+      setSlider('setupWing', d.setup.wing);
+      setSlider('setupSusp', d.setup.susp);
+      setSlider('setupBrakeBias', d.setup.brakeBias);
+      if (typeof applyGarageSetupFromDOM === 'function') applyGarageSetupFromDOM();
+    }
   } catch (e) {}
 }
 
@@ -5799,6 +5923,8 @@ function showRaceNotice(text, kind) {
 let lastErsLowNotice = false;
 let lastTyreHotNoticeAt = 0;
 let lastTyreWornNotice = false;
+let lastPlayerPos = null;
+let lastPosNoticeAt = 0;
 
 let lapToastTimer = null;
 function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs, sectorMarks) {
@@ -6226,6 +6352,7 @@ function resetCarToStart(gridRank = 0) {
   car.bestLapMs = null; car.lastLapMs = null; car.topSpeedKmh = 0;
   car.bestTrace = null; car.bestPath = null; car.wrongWayTimer = 0;
   car.bestSectorsMs = [null, null, null];
+  lastPlayerPos = null; lastPosNoticeAt = 0;
   resetLapTiming();
   // Hotlap: race the saved track record ghost from the first lap.
   if (sessionType === 'hotlap') {
@@ -6284,27 +6411,56 @@ if (qualiRestartBtn) qualiRestartBtn.addEventListener('click', () => {
   startConfiguredRaceSession();
 });
 
-document.getElementById('setupSteerLock').addEventListener('input', (e) => {
-  car.steerLockScale = parseInt(e.target.value, 10) / 100;
-  document.getElementById('valSteerLock').textContent = `${e.target.value}%`;
+// Read every garage slider into the car, and refresh the value labels beside them.
+const GARAGE_DEFAULTS = { setupSteerLock: 100, setupTrailAssist: 85, setupWing: 8, setupSusp: 100, setupBrakeBias: 61 };
+function applyGarageSetupFromDOM() {
+  const steerEl = document.getElementById('setupSteerLock');
+  const trailEl = document.getElementById('setupTrailAssist');
+  const wingEl = document.getElementById('setupWing');
+  const suspEl = document.getElementById('setupSusp');
+  const biasEl = document.getElementById('setupBrakeBias');
+  if (steerEl) {
+    car.steerLockScale = parseInt(steerEl.value, 10) / 100;
+    const lbl = document.getElementById('valSteerLock');
+    if (lbl) lbl.textContent = `${steerEl.value}%`;
+  }
+  if (trailEl) {
+    car.trailBrakeAssist = parseInt(trailEl.value, 10) / 100;
+    const lbl = document.getElementById('valTrailAssist');
+    if (lbl) lbl.textContent = `${trailEl.value}%`;
+  }
+  if (wingEl) {
+    car.wingLevel = parseInt(wingEl.value, 10);
+    const lbl = document.getElementById('valWing');
+    if (lbl) lbl.textContent = `${car.wingLevel} (${car.wingLevel > 7 ? 'High Grip' : car.wingLevel < 4 ? 'Low Drag' : 'Balanced'})`;
+  }
+  if (suspEl) {
+    car.suspStiffness = parseInt(suspEl.value, 10);
+    const lbl = document.getElementById('valSusp');
+    if (lbl) lbl.textContent = `${car.suspStiffness} kN/m`;
+  }
+  if (biasEl) {
+    const pct = parseInt(biasEl.value, 10);
+    car.brakeBias = THREE.MathUtils.clamp((pct - 49) / 100, 0, 0.25);
+    const lbl = document.getElementById('valBrakeBias');
+    if (lbl) lbl.textContent = `${pct}% front`;
+  }
+}
+['setupSteerLock', 'setupTrailAssist', 'setupWing', 'setupSusp', 'setupBrakeBias'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('input', () => { applyGarageSetupFromDOM(); saveMenuSettings(); });
 });
-document.getElementById('setupTrailAssist').addEventListener('input', (e) => {
-  car.trailBrakeAssist = parseInt(e.target.value, 10) / 100;
-  document.getElementById('valTrailAssist').textContent = `${e.target.value}%`;
-});
-document.getElementById('setupWing').addEventListener('input', (e) => {
-  car.wingLevel = parseInt(e.target.value, 10);
-  document.getElementById('valWing').textContent = `${car.wingLevel} (${car.wingLevel > 7 ? 'High Grip' : car.wingLevel < 4 ? 'Low Drag' : 'Balanced'})`;
-});
-document.getElementById('setupSusp').addEventListener('input', (e) => {
-  car.suspStiffness = parseInt(e.target.value, 10);
-  document.getElementById('valSusp').textContent = `${car.suspStiffness} kN/m`;
-});
-document.getElementById('setupBrakeBias').addEventListener('input', (e) => {
-  const pct = parseInt(e.target.value, 10);
-  car.brakeBias = THREE.MathUtils.clamp((pct - 49) / 100, 0, 0.25);
-  document.getElementById('valBrakeBias').textContent = `${pct}% front`;
-});
+const resetSetupBtn = document.getElementById('resetSetupBtn');
+if (resetSetupBtn) {
+  resetSetupBtn.addEventListener('click', () => {
+    Object.keys(GARAGE_DEFAULTS).forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = String(GARAGE_DEFAULTS[id]);
+    });
+    applyGarageSetupFromDOM();
+    saveMenuSettings();
+  });
+}
 
 document.querySelectorAll('.gfx-pick-btn').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -6325,10 +6481,12 @@ if (circuitSelectEl) {
   circuitSelectEl.addEventListener('change', () => updateTrackRecordNote(circuitSelectEl.value));
 }
 
-['menuCircuitSelect', 'menuEventMode', 'menuRaceLaps', 'menuAiSkill', 'menuAiCount', 'menuCompound', 'menuRacingLine', 'menuDamageMode', 'menuGraphicsTier', 'menuCarColor'].forEach(id => {
+['menuCircuitSelect', 'menuEventMode', 'menuRaceLaps', 'menuAiSkill', 'menuAiCount', 'menuCompound', 'menuRacingLine', 'menuDamageMode', 'menuGraphicsTier', 'menuCarColor', 'menuTouchControls'].forEach(id => {
   const el = document.getElementById(id);
   if (el) el.addEventListener('change', saveMenuSettings);
 });
+const touchControlsSelect = document.getElementById('menuTouchControls');
+if (touchControlsSelect) touchControlsSelect.addEventListener('change', applyInputModeClass);
 
 // The paint pick shows on the car at once while the menu is open.
 const carColorSelect = document.getElementById('menuCarColor');
