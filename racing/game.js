@@ -237,14 +237,14 @@ function applyGraphicsTier(tier) {
     setAtmosphereBudgets(0, 0);
   } else if (effective === 'medium') {
     renderer.setPixelRatio(1.0);
-    configureShadowQuality(true, 1024, 72);
+    configureShadowQuality(true, 1024, 64);
     currentFogMultiplier = 0.9;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
     setAtmosphereBudgets(0, 6);
   } else if (effective === 'ultra') {
     const dpr = Math.min(window.devicePixelRatio || 1.0, 1.35);
     renderer.setPixelRatio(dpr);
-    configureShadowQuality(true, 2048, 100);
+    configureShadowQuality(true, 2048, 88);
     currentFogMultiplier = 1.0;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
     setAtmosphereBudgets(0, 16);
@@ -256,6 +256,7 @@ function applyGraphicsTier(tier) {
   postFX.enabled = effective !== 'low';
   postFX.godRaysEnabled = effective !== 'low';
   postFX.godStrength = effective === 'ultra' ? 0.46 : 0.34;
+  postFX.ssaoStrength = effective === 'ultra' ? 0.78 : (effective === 'medium' ? 0.58 : 0);
   if (postFX.material) resizePostFX();
   if (puddleReflector) puddleReflector.visible = effective !== 'low';
   if (sunShaftGroup) sunShaftGroup.visible = false;
@@ -304,6 +305,8 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(1.0);
 renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 if (THREE.ACESFilmicToneMapping !== undefined) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.10;
@@ -338,6 +341,9 @@ const POST_FRAGMENT_SHADER = `
   uniform float uCameraNear;
   uniform float uCameraFar;
   uniform float uGodDepthEnabled;
+  uniform float uSSAOStrength;
+  uniform mat4 uInvProjection;
+  uniform mat4 uProjectionMatrix;
   varying vec2 vUv;
 
   vec3 sceneAt(vec2 uv) {
@@ -365,6 +371,58 @@ const POST_FRAGMENT_SHADER = `
       return sky * smoothstep(0.05, 0.38, luma);
     }
     return smoothstep(0.16, 0.62, luma);
+  }
+
+  vec3 viewPosFromDepth(vec2 uv, float rawDepth) {
+    vec4 clip = vec4(uv * 2.0 - 1.0, rawDepth * 2.0 - 1.0, 1.0);
+    vec4 v = uInvProjection * clip;
+    return v.xyz / max(v.w, 0.00001);
+  }
+
+  // Depth-only SSAO: sample a hemisphere around a normal rebuilt from neighbouring depths.
+  // This darkens tight gaps around the car, kerbs, walls and tree bases.
+  float computeSSAO(vec2 uv) {
+    if (uGodDepthEnabled < 0.5) return 1.0;
+    vec2 cuv = clamp(uv, vec2(0.001), vec2(0.999));
+    float rawD = texture2D(tDepth, cuv).x;
+    if (rawD >= 0.9998) return 1.0;
+    vec3 p = viewPosFromDepth(cuv, rawD);
+    float viewDist = -p.z;
+    if (viewDist < 1.0 || viewDist > 95.0) return 1.0;
+    vec2 texel = 1.0 / uResolution;
+    vec2 uvR = clamp(cuv + vec2(texel.x, 0.0), vec2(0.001), vec2(0.999));
+    vec2 uvU = clamp(cuv + vec2(0.0, texel.y), vec2(0.001), vec2(0.999));
+    vec3 pR = viewPosFromDepth(uvR, texture2D(tDepth, uvR).x);
+    vec3 pU = viewPosFromDepth(uvU, texture2D(tDepth, uvU).x);
+    // Skip silhouettes where the neighbours jump to another object.
+    if (abs(pR.z - p.z) > 2.5 || abs(pU.z - p.z) > 2.5) return 1.0;
+    vec3 normal = normalize(cross(pU - p, pR - p));
+    if (dot(normal, -p) < 0.0) normal = -normal;
+    vec3 upAxis = abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent = normalize(cross(upAxis, normal));
+    vec3 bitangent = cross(normal, tangent);
+    float angle0 = godHash(gl_FragCoord.xy) * 6.2831853;
+    float radius = 0.85;
+    float distFade = 1.0 - smoothstep(38.0, 90.0, viewDist);
+    float occ = 0.0;
+    for (int i = 0; i < 8; i++) {
+      float fi = float(i);
+      float ang = angle0 + fi * 2.3999632;
+      float rad = sqrt((fi + 0.5) / 8.0) * radius;
+      vec3 offset = (tangent * cos(ang) + bitangent * sin(ang)) * rad + normal * (0.10 + 0.32 * rad);
+      vec4 clip = uProjectionMatrix * vec4(p + offset, 1.0);
+      vec2 suv = clip.xy / max(clip.w, 0.00001) * 0.5 + 0.5;
+      if (suv.x < 0.002 || suv.x > 0.998 || suv.y < 0.002 || suv.y > 0.998) continue;
+      float sd = texture2D(tDepth, suv).x;
+      if (sd >= 0.9998) continue;
+      vec3 sv = viewPosFromDepth(suv, sd);
+      float deltaZ = sv.z - (p.z + offset.z);
+      float distToSample = abs(p.z - sv.z);
+      float range = 1.0 - smoothstep(radius * 0.8, radius * 2.2, distToSample);
+      if (deltaZ > 0.012) occ += range * smoothstep(0.012, 0.11, deltaZ);
+    }
+    float ao = 1.0 - (occ / 8.0) * 1.25 * distFade;
+    return clamp(ao, 0.42, 1.0);
   }
 
   // Soft radial scattering march from each pixel toward the sun.
@@ -410,6 +468,12 @@ const POST_FRAGMENT_SHADER = `
     }
     col /= total;
 
+    // Ambient occlusion darkens tight contact areas before the film grade.
+    if (uSSAOStrength > 0.001) {
+      float ao = computeSSAO(uv);
+      col *= mix(1.0, ao, clamp(uSSAOStrength, 0.0, 1.0));
+    }
+
     // Filmic golden-hour grade: gentle contrast, warm highlights, cool shadows.
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = (col - 0.5) * 1.07 + 0.5;
@@ -439,6 +503,7 @@ const postFX = {
   blur: 0,
   godRaysEnabled: false,
   godStrength: 0.5,
+  ssaoStrength: 0,
   depthEnabled: false,
   depthFallback: null,
   target: null,
@@ -484,7 +549,10 @@ const postFX = {
       uSunTint: { value: new THREE.Color(0xffdcae) },
       uCameraNear: { value: camera.near },
       uCameraFar: { value: camera.far },
-      uGodDepthEnabled: { value: depthSupported ? 1 : 0 }
+      uGodDepthEnabled: { value: depthSupported ? 1 : 0 },
+      uSSAOStrength: { value: 0 },
+      uInvProjection: { value: new THREE.Matrix4() },
+      uProjectionMatrix: { value: new THREE.Matrix4() }
     },
     vertexShader: POST_VERTEX_SHADER,
     fragmentShader: POST_FRAGMENT_SHADER,
@@ -523,14 +591,19 @@ function updateGodRaySunUniforms() {
   u.uSunVisibility.value = facing > 0.05 ? 1.0 - Math.max(0, Math.min(1, (edge - 0.82) / 0.55)) : 0.0;
   u.uCameraNear.value = camera.near;
   u.uCameraFar.value = camera.far;
+  u.uProjectionMatrix.value.copy(camera.projectionMatrix);
+  u.uInvProjection.value.copy(camera.projectionMatrix).invert();
 }
 function renderFrame() {
   const u = postFX.material.uniforms;
   u.uTime.value = performance.now() * 0.001;
   u.uBlur.value = postFX.blur;
   u.uGodStrength.value = postFX.godRaysEnabled ? postFX.godStrength : 0;
+  u.uSSAOStrength.value = postFX.depthEnabled ? postFX.ssaoStrength : 0;
   updateGodRaySunUniforms();
   if (cloudLayer.mesh) cloudLayer.mesh.position.copy(camera.position);
+  // One shadow-map update per frame. Puddle reflections reuse it instead of rendering it again.
+  if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = true;
   if (!postFX.enabled) {
     renderer.setRenderTarget(null);
     renderer.render(scene, camera);
@@ -892,7 +965,9 @@ function configureShadowQuality(enabled, mapSize = 1024, halfExtent = 72) {
   const toggled = renderer.shadowMap.enabled !== enabled;
   renderer.shadowMap.enabled = enabled;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
   sunLight.castShadow = enabled;
+  if (sunLight.shadow) sunLight.shadow.radius = enabled ? 2.5 : 1;
   if (toggled) {
     // Shaders must recompile so they pick up (or drop) the shadow map path
     scene.traverse((obj) => {
@@ -2761,6 +2836,7 @@ function loadCircuit(circuitKey) {
   const sfHalfW = sf.halfW || TRACK_HALF_WIDTH;
   const pL = new THREE.Mesh(new THREE.BoxGeometry(0.9, 7.5, 0.9), postMat);
   pL.position.set(-sfHalfW - 2, 3.75, 0);
+  pL.castShadow = true; pL.receiveShadow = true;
   const pR = pL.clone();
   pR.position.x = sfHalfW + 2;
   const topBar = new THREE.Mesh(
@@ -2768,6 +2844,7 @@ function loadCircuit(circuitKey) {
     new THREE.MeshStandardMaterial({ color: 0x0f172a })
   );
   topBar.position.set(0, 7.2, 0);
+  topBar.castShadow = true; topBar.receiveShadow = true;
 
   // Start lights: a black housing with five red lamps that face the grid.
   const lightHousing = new THREE.Mesh(
@@ -2775,6 +2852,7 @@ function loadCircuit(circuitKey) {
     new THREE.MeshStandardMaterial({ color: 0x05070c, roughness: 0.6 })
   );
   lightHousing.position.set(0, 7.2, -0.85);
+  lightHousing.castShadow = true; lightHousing.receiveShadow = true;
   gantry.add(lightHousing);
   startGantryLights = [];
   for (let li = 0; li < 5; li++) {
@@ -2822,8 +2900,10 @@ function loadCircuit(circuitKey) {
       const signMesh = new THREE.Mesh(boardGeo, getSignMaterial(`${distMeters}m`, bgHex));
       signMesh.position.y = 1.3;
       signMesh.rotation.y = Math.PI;
+      signMesh.castShadow = true; signMesh.receiveShadow = true;
       const poleMesh = new THREE.Mesh(poleGeo, poleMat);
       poleMesh.position.y = 0.65;
+      poleMesh.castShadow = true; poleMesh.receiveShadow = true;
       boardGroup.add(signMesh, poleMesh);
       boardGroup.position.copy(s.pt.clone().addScaledVector(s.right, outsideSide * (s.halfW + 2.4)));
       boardGroup.rotation.y = Math.atan2(s.tan.x, s.tan.z);
@@ -2838,8 +2918,10 @@ function loadCircuit(circuitKey) {
     const signMesh = new THREE.Mesh(boardGeo, getSignMaterial('DRS', '#059669'));
     signMesh.position.y = 1.5;
     signMesh.rotation.y = Math.PI;
+    signMesh.castShadow = true; signMesh.receiveShadow = true;
     const poleMesh = new THREE.Mesh(poleGeo, poleMat);
     poleMesh.position.y = 0.75;
+    poleMesh.castShadow = true; poleMesh.receiveShadow = true;
     drsSign.add(signMesh, poleMesh);
     drsSign.position.copy(s.pt.clone().addScaledVector(s.right, -(s.halfW + 2.5)));
     drsSign.rotation.y = Math.atan2(s.tan.x, s.tan.z);
@@ -3226,6 +3308,10 @@ function createProceduralGT3CarModel(hexColor) {
     wheels.push({ steerPivot, rollMesh });
   });
 
+  // Every visible body and wheel part casts and receives the sun shadow.
+  root.traverse((o) => {
+    if (o.isMesh && !o.userData.fxDecal) { o.castShadow = true; o.receiveShadow = true; }
+  });
   scene.add(root);
   return {
     root, bodyPivot, mainHull, cockpit, splitter, rearWingFlap, brakeLightMat, wheels, paintMat, hexColor,
