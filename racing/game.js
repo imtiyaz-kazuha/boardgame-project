@@ -3967,6 +3967,13 @@ function endQualifyingSession() {
   }
 
   const playerRank = allEntries.findIndex(e => e.isPlayer) + 1;
+  // Career record: a pole position adds to the saved totals.
+  if (playerRank === 1) {
+    const career = loadCareer();
+    career.poles += 1;
+    saveCareer(career);
+    updateCareerNote();
+  }
   if (subEl) {
     subEl.textContent = playerRank === 1 ? '🔥 POLE POSITION EARNED! Starting P1 on the Grand Prix Grid!' : `Qualifying finished: You qualified in P${playerRank}! Ready for the Grand Prix race?`;
   }
@@ -4259,6 +4266,11 @@ function showSeasonFinish(racers, title, sub, fastestLapName) {
         title.textContent = '🏆 SEASON CHAMPION!';
         title.className = 'modal-title win';
         if (sub) sub.textContent = 'YOU WIN THE CHAMPIONSHIP!';
+        // Career record: a season title adds to the saved totals.
+        const career = loadCareer();
+        career.titles += 1;
+        saveCareer(career);
+        updateCareerNote();
       } else {
         title.textContent = `SEASON COMPLETE — P${myStanding} IN THE CHAMPIONSHIP`;
         title.className = 'modal-title plain';
@@ -4370,6 +4382,16 @@ function triggerChequeredFlag() {
       fastestLapName = ai.name;
     }
   });
+  // Career record: add this race to the saved totals.
+  const career = loadCareer();
+  career.starts += 1;
+  if (finalPos === 1) career.wins += 1;
+  if (finalPos <= 3) career.podiums += 1;
+  if (fastestLapName === 'YOU') career.fastestLaps += 1;
+  career.km += (totalTrackLength * Math.max(1, targetRaceLaps)) / 1000;
+  saveCareer(career);
+  updateCareerNote();
+
   const finishCard = document.querySelector('#chequeredModal .modal-card');
   if (seasonActive && seasonState) {
     if (finishCard) finishCard.classList.add('season-finish');
@@ -5577,6 +5599,32 @@ function restoreMenuSettings() {
   } catch (e) {}
 }
 
+// --- CAREER RECORD (saved in this browser across all sessions) ---
+const CAREER_KEY = 'imtiCorsaGT.career.v1';
+
+function loadCareer() {
+  try {
+    const d = JSON.parse(localStorage.getItem(CAREER_KEY) || 'null');
+    const c = (d && typeof d === 'object') ? d : {};
+    return { starts: c.starts || 0, wins: c.wins || 0, podiums: c.podiums || 0, poles: c.poles || 0, fastestLaps: c.fastestLaps || 0, titles: c.titles || 0, km: c.km || 0 };
+  } catch (e) { return { starts: 0, wins: 0, podiums: 0, poles: 0, fastestLaps: 0, titles: 0, km: 0 }; }
+}
+
+function saveCareer(c) {
+  try { localStorage.setItem(CAREER_KEY, JSON.stringify(c)); } catch (e) {}
+}
+
+function updateCareerNote() {
+  const el = document.getElementById('careerNote');
+  if (!el) return;
+  const c = loadCareer();
+  if (c.starts + c.poles + c.titles === 0) {
+    el.textContent = 'Career: no races yet. Race finishes, wins, poles and titles add up here.';
+    return;
+  }
+  el.textContent = `Career: ${c.starts} races · ${c.wins} wins · ${c.podiums} podiums · ${c.poles} poles · ${c.fastestLaps} fastest laps · ${c.titles} titles · ${Math.round(c.km)} km`;
+}
+
 // --- SECTOR TIMING AND LIVE DELTA ---
 // The best lap of a session is saved as a trace: the time at each point around the lap.
 // The HUD compares the current lap against that trace for a live delta.
@@ -5939,6 +5987,7 @@ function toggleMainMenu() {
   const restartBtn = document.getElementById('restartSessionBtn');
   if (restartBtn) restartBtn.classList.remove('hidden');
   updateSeasonNote();
+  updateCareerNote();
 }
 
 let isPitFreezing = false;
@@ -6306,6 +6355,7 @@ async function initGame() {
   initHDRIEnvironment();
   restoreMenuSettings();
   updateSeasonNote();
+  updateCareerNote();
   applyCarPaint((document.getElementById('menuCarColor') || {}).value);
   const savedTier = (document.getElementById('menuGraphicsTier') || {}).value || 'auto';
   applyGraphicsTier(savedTier);

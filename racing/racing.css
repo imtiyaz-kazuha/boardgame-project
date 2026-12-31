@@ -1944,3 +1944,16 @@ input[type='range'] {
 .season-table .st-row.player .st-pos { color: #fbbf24; }
 .season-table .st-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .season-table .st-pts { font-weight: 800; }
+
+/* Career record line in the menu */
+.career-note {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+}
