@@ -270,6 +270,11 @@ function applyGraphicsTier(tier) {
 
   const menuTierSelect = document.getElementById('menuGraphicsTier');
   if (menuTierSelect && menuTierSelect.value !== tier) menuTierSelect.value = tier;
+
+  // GLTF trees use fewer trees on lower tiers, so rebuild them when the tier changes.
+  if (treeModelAssets.loaded && lastTreeTheme && trackSamples && trackSamples.length && lastTreeTier !== effective) {
+    buildTrackTrees(lastTreeTheme);
+  }
 }
 
 // Adaptive Runtime Frame-Time Auto-Scaling
@@ -388,28 +393,41 @@ const POST_FRAGMENT_SHADER = `
     if (rawD >= 0.9998) return 1.0;
     vec3 p = viewPosFromDepth(cuv, rawD);
     float viewDist = -p.z;
-    if (viewDist < 1.0 || viewDist > 95.0) return 1.0;
-    vec2 texel = 1.0 / uResolution;
-    vec2 uvR = clamp(cuv + vec2(texel.x, 0.0), vec2(0.001), vec2(0.999));
-    vec2 uvU = clamp(cuv + vec2(0.0, texel.y), vec2(0.001), vec2(0.999));
-    vec3 pR = viewPosFromDepth(uvR, texture2D(tDepth, uvR).x);
-    vec3 pU = viewPosFromDepth(uvU, texture2D(tDepth, uvU).x);
+    if (viewDist < 1.0 || viewDist > 78.0) return 1.0;
+    vec2 tx = 1.2 / uResolution;
+    vec2 lo = vec2(0.001), hi = vec2(0.999);
+    vec2 uvR = clamp(cuv + vec2(tx.x, 0.0), lo, hi);
+    vec2 uvL = clamp(cuv - vec2(tx.x, 0.0), lo, hi);
+    vec2 uvU = clamp(cuv + vec2(0.0, tx.y), lo, hi);
+    vec2 uvD = clamp(cuv - vec2(0.0, tx.y), lo, hi);
+    float dR = texture2D(tDepth, uvR).x;
+    float dL = texture2D(tDepth, uvL).x;
+    float dU = texture2D(tDepth, uvU).x;
+    float dD = texture2D(tDepth, uvD).x;
+    if (dR >= 0.9998 || dL >= 0.9998 || dU >= 0.9998 || dD >= 0.9998) return 1.0;
+    vec3 pR = viewPosFromDepth(uvR, dR);
+    vec3 pL = viewPosFromDepth(uvL, dL);
+    vec3 pU = viewPosFromDepth(uvU, dU);
+    vec3 pD = viewPosFromDepth(uvD, dD);
     // Skip silhouettes where the neighbours jump to another object.
-    if (abs(pR.z - p.z) > 2.5 || abs(pU.z - p.z) > 2.5) return 1.0;
-    vec3 normal = normalize(cross(pU - p, pR - p));
+    if (abs(pR.z - pL.z) > 2.0 || abs(pU.z - pD.z) > 2.0) return 1.0;
+    // Symmetric differences keep the rebuilt normal smooth on flat and curved surfaces.
+    vec3 normal = normalize(cross(pU - pD, pR - pL));
     if (dot(normal, -p) < 0.0) normal = -normal;
     vec3 upAxis = abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 tangent = normalize(cross(upAxis, normal));
     vec3 bitangent = cross(normal, tangent);
-    float angle0 = godHash(gl_FragCoord.xy) * 6.2831853;
-    float radius = 0.85;
-    float distFade = 1.0 - smoothstep(38.0, 90.0, viewDist);
+    float radius = 0.8;
+    float distFade = 1.0 - smoothstep(30.0, 72.0, viewDist);
+    // Distance-scaled bias stops flat asphalt and walls from shading themselves.
+    float bias = 0.020 + viewDist * 0.0016;
     float occ = 0.0;
+    // Fixed golden-angle spiral. No per-pixel random rotation, so the result has no speckle.
     for (int i = 0; i < 8; i++) {
       float fi = float(i);
-      float ang = angle0 + fi * 2.3999632;
+      float ang = fi * 2.3999632 + 0.35;
       float rad = sqrt((fi + 0.5) / 8.0) * radius;
-      vec3 offset = (tangent * cos(ang) + bitangent * sin(ang)) * rad + normal * (0.10 + 0.32 * rad);
+      vec3 offset = (tangent * cos(ang) + bitangent * sin(ang)) * rad + normal * (0.12 + 0.36 * rad);
       vec4 clip = uProjectionMatrix * vec4(p + offset, 1.0);
       vec2 suv = clip.xy / max(clip.w, 0.00001) * 0.5 + 0.5;
       if (suv.x < 0.002 || suv.x > 0.998 || suv.y < 0.002 || suv.y > 0.998) continue;
@@ -418,11 +436,11 @@ const POST_FRAGMENT_SHADER = `
       vec3 sv = viewPosFromDepth(suv, sd);
       float deltaZ = sv.z - (p.z + offset.z);
       float distToSample = abs(p.z - sv.z);
-      float range = 1.0 - smoothstep(radius * 0.8, radius * 2.2, distToSample);
-      if (deltaZ > 0.012) occ += range * smoothstep(0.012, 0.11, deltaZ);
+      float range = 1.0 - smoothstep(radius * 0.9, radius * 2.4, distToSample);
+      occ += range * smoothstep(bias, bias + 0.10, deltaZ);
     }
-    float ao = 1.0 - (occ / 8.0) * 1.25 * distFade;
-    return clamp(ao, 0.42, 1.0);
+    float ao = 1.0 - (occ / 8.0) * 1.20 * distFade;
+    return clamp(ao, 0.45, 1.0);
   }
 
   // Soft radial scattering march from each pixel toward the sun.
@@ -494,7 +512,7 @@ const POST_FRAGMENT_SHADER = `
     float vig = smoothstep(0.95, 0.28, length(vuv) * 1.15);
     col *= mix(vec3(0.74, 0.76, 0.84), vec3(1.0), vig);
     float grain = fract(sin(dot(uv * uResolution + uTime * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    col += grain * 0.018;
+    col += grain * 0.008;
     gl_FragColor = vec4(max(col, 0.0), 1.0);
   }
 `;
@@ -1384,10 +1402,11 @@ function clearEnvironmentGroup() {
     const child = environmentPropsGroup.children[0];
     environmentPropsGroup.remove(child);
     child.traverse((o) => {
-      if (o.geometry && Object.values(treeGeometryCache).indexOf(o.geometry) === -1) o.geometry.dispose();
+      if (o.geometry && !(o.geometry.userData && o.geometry.userData.keepGeometry) && Object.values(treeGeometryCache).indexOf(o.geometry) === -1) o.geometry.dispose();
       if (o.material) {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         mats.forEach((m) => {
+          if (m.userData && m.userData.keepMaterial) return;
           if (m.map && !(m.userData && m.userData.keepMap)) m.map.dispose();
           m.dispose();
         });
@@ -1507,9 +1526,105 @@ function applyFoliageSubsurface(mat, glowHex, strength) {
   mat.customProgramCacheKey = () => 'sss-' + glowHex + '-' + strength;
 }
 
+// --- High-detail GLTF trees (CC0, Poly Haven): Jacaranda broadleaf and Fir conifer ---
+const TREE_MODEL_FILES = { broadleaf: 'assets/trees/broadleaf.glb', conifer: 'assets/trees/conifer.glb' };
+const TREE_MODEL_HEIGHT = { broadleaf: 12.5, conifer: 13.5 };
+const treeModelAssets = { loaded: false, species: {} };
+let treeModelLoadPromise = null;
+let lastTreeTheme = null;
+let lastTreeTier = null;
+
+function loadTreeModelAssets() {
+  if (treeModelLoadPromise) return treeModelLoadPromise;
+  treeModelLoadPromise = new Promise((resolve) => {
+    if (typeof THREE === 'undefined' || typeof THREE.GLTFLoader === 'undefined') { resolve(false); return; }
+    const loader = new THREE.GLTFLoader();
+    const keys = Object.keys(TREE_MODEL_FILES);
+    const done = {};
+    const finish = () => {
+      treeModelAssets.loaded = Object.keys(treeModelAssets.species).length > 0;
+      resolve(treeModelAssets.loaded);
+      // Rebuild the current circuit with the real models as soon as they arrive.
+      if (treeModelAssets.loaded && lastTreeTheme && trackSamples && trackSamples.length) buildTrackTrees(lastTreeTheme);
+    };
+    keys.forEach((species) => {
+      loader.load(TREE_MODEL_FILES[species], (gltf) => {
+        const parts = [];
+        gltf.scene.updateMatrixWorld(true);
+        gltf.scene.traverse((o) => {
+          if (!o.isMesh || !o.geometry) return;
+          const geo = o.geometry.clone();
+          geo.applyMatrix4(o.matrixWorld);
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          mats.forEach((m) => {
+            if (!m) return;
+            // Real leaf and twig geometry with opaque textures: avoid alpha-blend sorting cost.
+            m.transparent = false;
+            m.alphaTest = 0;
+            m.depthWrite = true;
+            m.side = THREE.DoubleSide;
+            if (m.map) {
+              m.map.encoding = THREE.LinearEncoding; // Same display-referred path as the game sky and paint.
+              m.map.anisotropy = 4;
+              m.map.needsUpdate = true;
+            }
+            if (m.normalMap) m.normalMap.encoding = THREE.LinearEncoding;
+            m.userData.keepMaterial = true;
+            m.userData.keepMap = true;
+            m.needsUpdate = true;
+          });
+          geo.userData.keepGeometry = true;
+          parts.push({ geo, mat: o.material });
+        });
+        if (parts.length) {
+          // Normalise every tree to a 1-unit height with its trunk base at y = 0.
+          const box = new THREE.Box3();
+          parts.forEach((part) => { part.geo.computeBoundingBox(); box.union(part.geo.boundingBox); });
+          const center = box.getCenter(new THREE.Vector3());
+          const size = box.getSize(new THREE.Vector3());
+          const norm = 1 / Math.max(size.y, 0.001);
+          parts.forEach((part) => {
+            part.geo.translate(-center.x, -box.min.y, -center.z);
+            part.geo.scale(norm, norm, norm);
+            part.geo.computeBoundingBox();
+            part.geo.computeBoundingSphere();
+          });
+          treeModelAssets.species[species] = { parts };
+        }
+        done[species] = true;
+        if (Object.keys(done).length === keys.length) finish();
+      }, undefined, (err) => {
+        console.warn('Tree model load failed', species, err);
+        done[species] = true;
+        if (Object.keys(done).length === keys.length) finish();
+      });
+    });
+  });
+  return treeModelLoadPromise;
+}
+
+// Remove only the tree meshes so tier changes and model swaps do not stack forests.
+function clearTreeMeshes() {
+  for (let i = environmentPropsGroup.children.length - 1; i >= 0; i--) {
+    const child = environmentPropsGroup.children[i];
+    if (!child.userData || !child.userData.isTree) continue;
+    environmentPropsGroup.remove(child);
+    if (child.geometry && !(child.geometry.userData && child.geometry.userData.keepGeometry) && Object.values(treeGeometryCache).indexOf(child.geometry) === -1) child.geometry.dispose();
+    if (child.material) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      mats.forEach((m) => {
+        if (m.userData && m.userData.keepMaterial) return;
+        m.dispose();
+      });
+    }
+  }
+}
+
 function addInstancedTrees(placements, leafColor) {
   if (!placements.length) return;
-  const geos = getTreeGeometries();
+  clearTreeMeshes();
+  const useModels = treeModelAssets.loaded;
+  const geos = useModels ? null : getTreeGeometries();
   const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5b4130 });
   const coniferMat = new THREE.MeshLambertMaterial({ color: 0x245430 });
   const broadleafMat = new THREE.MeshLambertMaterial({ color: leafColor });
@@ -1520,6 +1635,37 @@ function addInstancedTrees(placements, leafColor) {
   ['conifer', 'broadleaf'].forEach((species) => {
     const list = placements.filter((p) => p.species === species);
     if (!list.length) return;
+    if (useModels && treeModelAssets.species[species]) {
+      // Instance each model part (trunk, branches, leaves) across every tree of this species.
+      const baseH = TREE_MODEL_HEIGHT[species] || 12;
+      treeModelAssets.species[species].parts.forEach((part) => {
+        const mesh = new THREE.InstancedMesh(part.geo, part.mat, list.length);
+        const leafPart = /leaf|leaves|twig|needle/i.test((part.mat && part.mat.name) || '');
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.rotation.set(0, p.rotY, 0);
+          const s = p.scale * baseH;
+          dummy.scale.set(s, s * p.stretch, s);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+          const f = 0.82 + p.tint * 0.18;
+          // Foliage gets a slight green boost so the trees read as healthy parkland green.
+          if (leafPart) tintColor.setRGB(f * 0.95, Math.min(1.12, f * 1.12), f * 0.86);
+          else tintColor.setRGB(f, f * (0.97 + p.tint * 0.05), f);
+          mesh.setColorAt(i, tintColor);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.frustumCulled = false;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData.isTree = true;
+        environmentPropsGroup.add(mesh);
+      });
+      return;
+    }
+    if (!geos) return;
     const trunkMesh = new THREE.InstancedMesh(geos[species + 'Trunk'], trunkMat, list.length);
     const leafMesh = new THREE.InstancedMesh(geos[species + 'Foliage'], species === 'conifer' ? coniferMat : broadleafMat, list.length);
     for (let i = 0; i < list.length; i++) {
@@ -1543,6 +1689,8 @@ function addInstancedTrees(placements, leafColor) {
     leafMesh.castShadow = true;
     trunkMesh.receiveShadow = true;
     leafMesh.receiveShadow = true;
+    trunkMesh.userData.isTree = true;
+    leafMesh.userData.isTree = true;
     environmentPropsGroup.add(trunkMesh, leafMesh);
   });
 
@@ -1566,6 +1714,7 @@ function addInstancedTrees(placements, leafColor) {
   aoMesh.instanceMatrix.needsUpdate = true;
   aoMesh.frustumCulled = false;
   aoMesh.renderOrder = 2;
+  aoMesh.userData.isTree = true;
   environmentPropsGroup.add(aoMesh);
 }
 
@@ -1581,29 +1730,45 @@ function isClearOfTrack(px, pz, margin) {
 
 function buildTrackTrees(themeKey) {
   if (!trackSamples || trackSamples.length === 0) return;
+  lastTreeTheme = themeKey;
+  const tier = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
+  lastTreeTier = tier;
+  const useModels = treeModelAssets.loaded;
   const placements = [];
   const isCity = themeKey === 'solaris' || themeKey === 'suzuka';
   const coniferChance = themeKey === 'monza' ? 0.12 : (themeKey === 'spa' || themeKey === 'nurburgring' || themeKey === 'silverstone') ? 0.68 : 0.3;
   const leafColor = themeKey === 'monza' ? 0xb85a1e : themeKey === 'suzuka' ? 0x34763f : themeKey === 'spa' ? 0x27542f : themeKey === 'nurburgring' ? 0x244d2e : themeKey === 'silverstone' ? 0x326c36 : themeKey === 'interlagos' ? 0x3d7a34 : 0x2f6e3c;
 
+  // Stable pseudo-random stream so circuit reloads and tier changes keep the same forest.
+  let seed = 2166136261;
+  for (let i = 0; i < themeKey.length; i++) seed = Math.imul(seed ^ themeKey.charCodeAt(i), 16777619);
+  seed = seed >>> 0;
+  const rng = () => {
+    seed = (seed + 0x6D2B79F5) >>> 0;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
   const pushTree = (px, pz, scaleMin, scaleSpan) => {
     placements.push({
-      species: Math.random() < coniferChance ? 'conifer' : 'broadleaf',
+      species: rng() < coniferChance ? 'conifer' : 'broadleaf',
       x: px, y: -0.2, z: pz,
-      scale: scaleMin + Math.random() * scaleSpan,
-      stretch: 0.92 + Math.random() * 0.22,
-      rotY: Math.random() * Math.PI * 2,
-      tint: Math.random()
+      scale: scaleMin + rng() * scaleSpan,
+      stretch: 0.92 + rng() * 0.22,
+      rotY: rng() * Math.PI * 2,
+      tint: rng()
     });
   };
 
-  // Tree line along both sides of the circuit
-  const step = isCity ? 6 : 4;
+  // Tree line along both sides of the circuit. GLTF trees are heavier, so they use a wider spacing.
+  const step = useModels ? (tier === 'ultra' ? 12 : tier === 'medium' ? 16 : 20) : (isCity ? 6 : 4);
   for (let i = 0; i < TRACK_SAMPLES; i += step) {
     const s = trackSamples[i];
     for (let side = -1; side <= 1; side += 2) {
-      if (Math.random() < 0.1) continue;
-      const off = (s.wallOff || WALL_OFFSET) + 5.5 + Math.pow(Math.random(), 1.6) * 32;
+      if (rng() < 0.1) continue;
+      const off = (s.wallOff || WALL_OFFSET) + 5.5 + Math.pow(rng(), 1.6) * 32;
       const px = s.pt.x + s.right.x * side * off;
       const pz = s.pt.z + s.right.z * side * off;
       if (!isClearOfTrack(px, pz, 5)) continue;
@@ -1613,9 +1778,10 @@ function buildTrackTrees(themeKey) {
 
   // Distant woodland for the parkland circuits
   if (!isCity) {
-    for (let i = 0; i < 240; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const rad = 240 + Math.pow(Math.random(), 0.75) * 850;
+    const distantTries = useModels ? (tier === 'ultra' ? 70 : tier === 'medium' ? 45 : 25) : 240;
+    for (let i = 0; i < distantTries; i++) {
+      const ang = rng() * Math.PI * 2;
+      const rad = 240 + Math.pow(rng(), 0.75) * 850;
       const px = 180 + Math.cos(ang) * rad;
       const pz = -60 + Math.sin(ang) * rad;
       if (!isClearOfTrack(px, pz, 10)) continue;
@@ -7849,6 +8015,7 @@ window.addEventListener('resize', () => {
 // Start Simulation & Detect Hardware Tier
 detectHardwareProfile();
 async function initGame() {
+  loadTreeModelAssets();
   await loadCarModelTemplate();
   playerVisual = createGT3CarModel(0xe11d48);
   initCloudsAndFog();
