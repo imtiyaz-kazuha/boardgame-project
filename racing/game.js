@@ -4197,7 +4197,7 @@ function startSeasonRound() {
 }
 
 // Award points for the round that just ended and show the standings in the finish modal.
-function showSeasonFinish(racers, title, sub) {
+function showSeasonFinish(racers, title, sub, fastestLapName) {
   const st = seasonState;
   if (!st) return;
   const roundIdx = st.round; // 0-based index of the round that just ended
@@ -4206,7 +4206,10 @@ function showSeasonFinish(racers, title, sub) {
     if (typeof st.points[name] !== 'number') st.points[name] = 0;
     st.points[name] += SEASON_POINTS[i] || 0;
   });
-  st.results.push({ circuit: currentCircuitKey, order });
+  // One bonus point for the fastest lap of the round.
+  const bonusName = (fastestLapName && typeof st.points[fastestLapName] === 'number') ? fastestLapName : null;
+  if (bonusName) st.points[bonusName] += 1;
+  st.results.push({ circuit: currentCircuitKey, order, fastestLap: bonusName });
   st.round = roundIdx + 1;
   saveSeasonState();
 
@@ -4230,14 +4233,14 @@ function showSeasonFinish(racers, title, sub) {
         ? `SEASON COMPLETE · YOU ARE THE CHAMPION with ${champ.points} pts`
         : `SEASON COMPLETE · Champion: ${champ ? champ.name : '-'} (${champ ? champ.points : 0} pts) · You finished P${myStanding} with ${myPoints} pts`;
     } else {
-      head.textContent = `Round ${roundIdx + 1} of ${total} done · You scored +${gained} pts (P${playerPos}) · P${myStanding} in the standings`;
+      head.textContent = `Round ${roundIdx + 1} of ${total} done · You scored +${gained + (bonusName === 'YOU' ? 1 : 0)} pts (P${playerPos})${bonusName === 'YOU' ? ' with fastest lap' : ''} · P${myStanding} in the standings`;
     }
   }
   if (table) {
     table.innerHTML = standings.map((r, i) => {
       const isP = r.name === 'YOU';
       const roundPos = racers.findIndex(x => (x.isPlayer ? 'YOU' : x.name) === r.name);
-      const gainedNow = roundPos >= 0 ? (SEASON_POINTS[roundPos] || 0) : 0;
+      const gainedNow = (roundPos >= 0 ? (SEASON_POINTS[roundPos] || 0) : 0) + (bonusName === r.name ? 1 : 0);
       return `<div class="finish-row${isP ? ' player' : ''}">`
         + `<span class="fr-pos">${i + 1}</span>`
         + `<span class="fr-name">${isP ? 'YOU' : r.name}</span>`
@@ -4352,10 +4355,19 @@ function triggerChequeredFlag() {
   }
 
   // Championship season: award points, update the standings and show the table.
+  // Find the fastest lap of the round first: it earns one bonus point in a season.
+  let fastestLapMs = (car.bestLapMs && car.bestLapMs > 0) ? car.bestLapMs : Infinity;
+  let fastestLapName = fastestLapMs < Infinity ? 'YOU' : null;
+  aiCars.forEach(ai => {
+    if (ai.bestLapMs && ai.bestLapMs > 0 && ai.bestLapMs < fastestLapMs) {
+      fastestLapMs = ai.bestLapMs;
+      fastestLapName = ai.name;
+    }
+  });
   const finishCard = document.querySelector('#chequeredModal .modal-card');
   if (seasonActive && seasonState) {
     if (finishCard) finishCard.classList.add('season-finish');
-    showSeasonFinish(racers, title, sub);
+    showSeasonFinish(racers, title, sub, fastestLapName);
   } else {
     if (finishCard) finishCard.classList.remove('season-finish');
     const fsBox = document.getElementById('finishSeason');
@@ -4966,17 +4978,23 @@ function stepPlayerPhysics(dt) {
     // A real lap takes more than 5 seconds. This blocks reset and teleport glitches.
     if (lapTime > 5000) {
       const record = saveLapRecord(currentCircuitKey, lapTime);
+      // Sector marks: purple for a new circuit sector record, green for a new session best.
+      let sectorMarks = null;
+      if (splits) {
+        if (!car.bestSectorsMs) car.bestSectorsMs = [null, null, null];
+        sectorMarks = updateSectorRecords(currentCircuitKey, splits, car.bestSectorsMs).marks;
+      }
       if (record.isNew) {
         saveTrackGhost(currentCircuitKey, lapTime, car.lapTrace, car.lapPath);
-        showLapToast('NEW TRACK RECORD', lapTime, 'record', splits, deltaToPrevBest);
+        showLapToast('NEW TRACK RECORD', lapTime, 'record', splits, deltaToPrevBest, sectorMarks);
         playBeep(1040, 0.12, 0.12, 'triangle');
         setTimeout(() => playBeep(1320, 0.2, 0.12, 'triangle'), 120);
         updateTrackRecordNote();
       } else if (isSessionBest) {
-        showLapToast('PERSONAL BEST', lapTime, 'best', splits, deltaToPrevBest);
+        showLapToast('PERSONAL BEST', lapTime, 'best', splits, deltaToPrevBest, sectorMarks);
         playBeep(880, 0.1, 0.09, 'triangle');
       } else {
-        showLapToast('LAP COMPLETE', lapTime, 'plain', splits, deltaToPrevBest);
+        showLapToast('LAP COMPLETE', lapTime, 'plain', splits, deltaToPrevBest, sectorMarks);
       }
     }
     car.lapStartTime = nowMs;
@@ -5631,6 +5649,47 @@ function saveLapRecord(circuitKey, ms) {
   return { isNew: true, prevMs: prev ? prev.ms : null };
 }
 
+// --- SECTOR RECORDS (best time in each third of the lap, saved per circuit) ---
+const SECTOR_RECORD_KEY = 'imtiCorsaGT.sectors.v1';
+
+function loadSectorRecords() {
+  try {
+    const raw = localStorage.getItem(SECTOR_RECORD_KEY);
+    const data = raw ? JSON.parse(raw) : {};
+    return (data && typeof data === 'object') ? data : {};
+  } catch (e) { return {}; }
+}
+
+function getSectorRecords(circuitKey) {
+  const rec = loadSectorRecords()[circuitKey];
+  return (Array.isArray(rec) && rec.length === 3) ? rec.map(v => (typeof v === 'number' && v > 0 ? v : null)) : [null, null, null];
+}
+
+// Compare the three sector times with the circuit sector records and the session best.
+// marks: 'purple' = new circuit sector record, 'green' = new session best sector, 'plain' = slower.
+// sessionBest is the car's best sector array and is updated in place.
+function updateSectorRecords(circuitKey, splits, sessionBest) {
+  const rec = getSectorRecords(circuitKey);
+  const marks = [];
+  let changed = false;
+  splits.forEach((v, i) => {
+    if (typeof v !== 'number' || v <= 0) { marks.push('plain'); return; }
+    const ms = Math.round(v);
+    if (!rec[i] || ms < rec[i]) { rec[i] = ms; marks.push('purple'); changed = true; }
+    else if (!sessionBest[i] || ms < sessionBest[i]) marks.push('green');
+    else marks.push('plain');
+    if (!sessionBest[i] || ms < sessionBest[i]) sessionBest[i] = ms;
+  });
+  if (changed) {
+    try {
+      const all = loadSectorRecords();
+      all[circuitKey] = rec;
+      localStorage.setItem(SECTOR_RECORD_KEY, JSON.stringify(all));
+    } catch (e) {}
+  }
+  return { marks, records: rec };
+}
+
 function updateTrackRecordNote(key) {
   const el = document.getElementById('trackRecordNote');
   if (!el) return;
@@ -5641,6 +5700,8 @@ function updateTrackRecordNote(key) {
   if (spec.sub) bits.push(spec.sub);
   if (spec._lengthM) bits.push(`${(spec._lengthM / 1000).toFixed(2)} km`);
   bits.push(rec ? `lap record ${formatLapTime(rec.ms)}` : 'no lap record yet');
+  const sr = getSectorRecords(ck);
+  if (sr.some(v => v)) bits.push(`best sectors ${sr.map(v => v ? (v / 1000).toFixed(3) : '--').join(' / ')}`);
   el.textContent = `${spec.name} · ${bits.join(' · ')}`;
 }
 
@@ -5668,7 +5729,7 @@ let lastTyreHotNoticeAt = 0;
 let lastTyreWornNotice = false;
 
 let lapToastTimer = null;
-function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs) {
+function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs, sectorMarks) {
   const el = document.getElementById('lapToast');
   if (!el) return;
   const k = document.getElementById('lapToastKicker');
@@ -5677,9 +5738,14 @@ function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs) {
   if (t) t.textContent = formatLapTime(timeMs);
   const sec = document.getElementById('lapToastSectors');
   if (sec) {
-    sec.textContent = (sectorSplits && sectorSplits.every(v => typeof v === 'number' && v > 0))
-      ? sectorSplits.map((v, i) => `S${i + 1} ${(v / 1000).toFixed(3)}`).join('  ·  ')
-      : '';
+    if (sectorSplits && sectorSplits.every(v => typeof v === 'number' && v > 0)) {
+      sec.innerHTML = sectorSplits.map((v, i) => {
+        const m = (sectorMarks && sectorMarks[i]) || 'plain';
+        return `<span class="sec ${m}">S${i + 1} ${(v / 1000).toFixed(3)}</span>`;
+      }).join('<span class="sec-sep">·</span>');
+    } else {
+      sec.textContent = '';
+    }
   }
   const dl = document.getElementById('lapToastDelta');
   if (dl) {
@@ -6052,6 +6118,7 @@ function resetCarToStart(gridRank = 0) {
   car.progressT = s.t;
   car.bestLapMs = null; car.lastLapMs = null; car.topSpeedKmh = 0;
   car.bestTrace = null; car.bestPath = null; car.wrongWayTimer = 0;
+  car.bestSectorsMs = [null, null, null];
   resetLapTiming();
   // Hotlap: race the saved track record ghost from the first lap.
   if (sessionType === 'hotlap') {

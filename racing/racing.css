@@ -1715,6 +1715,10 @@ input[type='range'] {
   min-height: 12px;
 }
 .lap-toast #lapToastSectors:empty { display: none; }
+.lap-toast #lapToastSectors .sec { padding: 0 1px; }
+.lap-toast #lapToastSectors .sec.green { color: var(--green); font-weight: 700; }
+.lap-toast #lapToastSectors .sec.purple { color: #c084fc; font-weight: 800; }
+.lap-toast #lapToastSectors .sec-sep { margin: 0 4px; color: #475569; }
 
 /* RPM shift lights */
 .rpm-strip.near-red #rpmBar { box-shadow: 0 0 10px rgba(255, 196, 0, 0.75); }
