@@ -4092,9 +4092,16 @@ function updateSeasonNote() {
   box.classList.remove('hidden');
   const total = SEASON_CALENDAR.length;
   const st = loadSeasonState();
+  const tbl = document.getElementById('seasonTable');
   if (!st) {
-    note.textContent = `New season: ${total} rounds (${SEASON_CALENDAR.map(k => (CIRCUITS[k] && CIRCUITS[k].name) || k).join(', ')}). Points go to the top 10. The standings set the grid for each round.`;
+    if (tbl) { tbl.innerHTML = ''; tbl.classList.add('hidden'); }
+    note.textContent = `New season: ${total} rounds (${SEASON_CALENDAR.map(k => (CIRCUITS[k] && CIRCUITS[k].name) || k).join(', ')}). Points go to the top 10, plus 1 for the fastest lap. The standings set the grid for each round.`;
     return;
+  }
+  // Full standings table under the note.
+  if (tbl) {
+    tbl.innerHTML = seasonStandings(st).map((d, i) => `<div class="st-row${d.name === 'YOU' ? ' player' : ''}"><span class="st-pos">${i + 1}</span><span class="st-name">${d.name === 'YOU' ? 'YOU' : d.name}</span><span class="st-pts">${d.points}</span></div>`).join('');
+    tbl.classList.remove('hidden');
   }
   if (st.round >= total) {
     note.textContent = 'Season complete. Press "Start a new season" to race again.';
@@ -4102,8 +4109,7 @@ function updateSeasonNote() {
   }
   const nextKey = SEASON_CALENDAR[st.round];
   const nextName = (CIRCUITS[nextKey] && CIRCUITS[nextKey].name) || nextKey;
-  const top = seasonStandings(st).slice(0, 3).map((d, i) => `${i + 1}. ${d.name} ${d.points}`).join(' · ');
-  note.textContent = `Round ${st.round + 1} of ${total}: ${nextName} (${st.laps} laps). Standings: ${top}. The grid follows the standings.`;
+  note.textContent = `Round ${st.round + 1} of ${total}: ${nextName} (${st.laps} laps). The grid follows the standings.`;
 }
 
 function resetSeasonState() {
@@ -5775,6 +5781,10 @@ let raceStartHold = 1.0;       // random pause after the fifth light
 let raceStartLightsOn = 0;
 let raceStartPenalty = 0;
 let raceStartJump = false;
+// Launch reaction: ms from lights out until the driver asks for throttle.
+let raceReactionMs = null;
+let raceReactionPending = false;
+let raceReactionShown = false;
 
 function setGantryLights(onCount) {
   startGantryLights.forEach((lamp, i) => {
@@ -5805,6 +5815,9 @@ function beginRaceStart() {
   raceStartHold = 0.5 + Math.random() * 1.1;
   raceStartPenalty = 0;
   raceStartJump = false;
+  raceReactionMs = null;
+  raceReactionPending = false;
+  raceReactionShown = false;
   car.vx = 0; car.vz = 0; car.yawRate = 0;
   car.throttle = 0; car.brake = 1.0; car.gear = 1;
   car.drsActive = false; car.ersActive = false;
@@ -5823,8 +5836,32 @@ function cancelRaceStart() {
   raceStartLightsOn = 0;
   raceStartPenalty = 0;
   raceStartJump = false;
+  raceReactionPending = false;
   setGantryLights(0);
   hideStartLightsUI();
+}
+
+// Runs every frame. Times the launch, then shows the reaction as a race notice
+// after the start lights have gone away. A jump start keeps its own message.
+function updateStartReaction() {
+  if (!raceReactionPending) return;
+  const since = performance.now() - raceStartTime;
+  if (raceReactionMs === null) {
+    if (car.throttle > 0.35 || (car.vx * car.vx + car.vz * car.vz) > 0.04) {
+      raceReactionMs = Math.max(0, Math.round(since));
+    } else if (since > 6000) {
+      raceReactionPending = false;
+      return;
+    }
+  }
+  if (raceReactionMs !== null && !raceReactionShown && since > 950) {
+    raceReactionPending = false;
+    raceReactionShown = true;
+    car.lastReactionMs = raceReactionMs;
+    const rt = (raceReactionMs / 1000).toFixed(3);
+    const grade = raceReactionMs <= 350 ? 'GREAT START' : raceReactionMs <= 650 ? 'GOOD START' : 'CLEAN START';
+    showRaceNotice(`REACTION ${rt}s · ${grade}`, raceReactionMs <= 350 ? 'record' : 'plain');
+  }
 }
 
 function updateRaceStart(dt) {
@@ -5854,6 +5891,9 @@ function updateRaceStart(dt) {
       raceStartPenalty = raceStartJump ? START_JUMP_HOLD : 0;
       raceStartState = 'out';
       raceStartTimer = 0;
+      raceReactionMs = null;
+      raceReactionShown = false;
+      raceReactionPending = !raceStartJump;
       car.brake = 0;
       setGantryLights(0);
       playBeep(880, 0.3, 0.16, 'triangle');
@@ -6335,6 +6375,7 @@ function animate(now) {
     }
   }
 
+  updateStartReaction();
   updateSmokePuffs(dt);
   updateSparkParticles(dt);
   if (mpMode) { broadcastMpState(); updateRemoteCars(dt); }
