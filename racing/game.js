@@ -1202,7 +1202,7 @@ let showRacingLine = false;
 // It includes downforce-boosted brake force, aero drag and rolling resistance.
 function aiBrakeDecel(v) {
   // The AI plans with a small braking margin so it can finish braking before turn-in.
-  return carBrakeDecel(v) * 0.96;
+  return carBrakeDecel(v) * 0.98;
 }
 
 function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
@@ -1213,7 +1213,7 @@ function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
     const s = trackSamples[i];
     let v = s.lineVRef * speedScale;
     // Ease off at sausage kerbs so the car tracks the line and never touches them.
-    if (s.hasSausageL || s.hasSausageR) v *= 0.85;
+    if (s.hasSausageL || s.hasSausageR) v *= 0.80;
     prof[i] = Math.max(5, Math.min(150, v));
   }
   for (let pass = 0; pass < 3; pass++) {
@@ -1277,9 +1277,9 @@ function computeRacingLine(trackSamples, ds) {
   for (let i = 0; i < n; i++) {
     const s = trackSamples[i];
     if (!s.hasSausageL && !s.hasSausageR) continue;
-    for (let k = -7; k <= 7; k++) {
+    for (let k = -9; k <= 9; k++) {
       const j = wrap(i + k);
-      const extra = 1.5 * (1 - Math.abs(k) / 8);
+      const extra = 2.0 * (1 - Math.abs(k) / 10);
       const limit = Math.max(1.5, halfW[j] - 1.15 - extra);
       if (s.hasSausageR) limP[j] = Math.min(limP[j], limit);
       if (s.hasSausageL) limN[j] = Math.min(limN[j], limit);
@@ -1336,7 +1336,7 @@ function computeRacingLine(trackSamples, ds) {
     }
     return energy(cand);
   };
-  const CG_ITERS = 400;
+  const CG_ITERS = 700;
   for (let it = 0; it < CG_ITERS; it++) {
     let ok = false, Fn = F, sv = step * 2.0;
     for (let ls = 0; ls < 16; ls++) {
@@ -1385,7 +1385,7 @@ function computeRacingLine(trackSamples, ds) {
 
   // Line curvature (signed, same sign convention as trackSamples[].curvature:
   // positive = corner turns toward -right) and reference corner speed
-  const AI_REF_COMPOUND = 1.08;
+  const AI_REF_COMPOUND = 1.10;
   const AI_V_CAP = 150;
   const K3 = new Float64Array(n), K1 = new Float64Array(n);
   for (let j = 0; j < n; j++) {
@@ -2697,7 +2697,7 @@ function spawnAiGrid(count, customGridOrder = null) {
     });
     const ai = aiCars[aiCars.length - 1];
     const pace = 0.98 + (i / Math.max(1, count)) * 0.08;
-    const commit = THREE.MathUtils.clamp(0.72 + (pace * aiSkillMultiplier - 0.88) * 0.85, 0.66, 0.88);
+    const commit = THREE.MathUtils.clamp(0.78 + (pace * aiSkillMultiplier - 0.88) * 0.90, 0.72, 0.95);
     ai.commit = commit;
     ai.vProf = buildAiSpeedProfile(trackSamples, totalTrackLength / TRACK_SAMPLES, Math.sqrt(commit * AI_TUNE.cornerGrip));
   }
@@ -2793,10 +2793,10 @@ function stepAiPhysics(dt) {
       if (sw.hasSausageL) sausL = true;
       if (sw.hasSausageR) sausR = true;
     }
-    const edgeL = halfWNow - (sausL ? 3.6 : 1.4);
-    const edgeR = halfWNow - (sausR ? 3.6 : 1.4);
-    const hardL = halfWNow - (sausL ? 3.5 : 1.0);
-    const hardR = halfWNow - (sausR ? 3.5 : 1.0);
+    const edgeL = halfWNow - (sausL ? 4.0 : 1.4);
+    const edgeR = halfWNow - (sausR ? 4.0 : 1.4);
+    const hardL = halfWNow - (sausL ? 3.9 : 1.0);
+    const hardR = halfWNow - (sausR ? 3.9 : 1.0);
 
     // ---------- Race awareness: cars ahead, behind, and alongside ----------
     let ahead = null, aheadGapM = Infinity, aheadLat = 0;
@@ -2859,7 +2859,7 @@ function stepAiPhysics(dt) {
     }
     // Divebomb: late brake down the inside into the corner
     // Fraction of physical grip the AI driver uses. Scales with difficulty and grid pace.
-    const commit = ai.commit || THREE.MathUtils.clamp(0.66 + (ai.paceFactor - 0.88) * 0.77, 0.62, 0.82);
+    const commit = ai.commit || THREE.MathUtils.clamp(0.72 + (ai.paceFactor - 0.88) * 0.82, 0.68, 0.92);
     if (ahead && aheadGapM < 16 && (aheadGapM / Math.max(speedMs, 15)) < 0.75 &&
         cornerAhead && cornerDist > 14 && cornerDist < 80 &&
         ai.attackCar === ahead && ai.attackSide === cornerInside &&
@@ -2876,18 +2876,19 @@ function stepAiPhysics(dt) {
     // wheel-to-wheel rule below stops the move, so the car never steers into a car alongside.
     let defending = false;
     let defendTargetLat = 0;
-    if (behind && behindGapM < 40 && speedMs > 12) {
+    const inCornerNow = Math.abs(nearest.sample.curvature || 0) > 0.008 || Math.abs(nearest.sample.lineKappa || 0) > 0.008;
+    if (behind && behindGapM < 40 && speedMs > 12 && !inCornerNow) {
       const baseLat = nearest.sample.raceOffset;
-      if (cornerAhead && cornerDist < 150) {
+      if (cornerAhead && cornerDist < 150 && cornerDist > 40) {
         // Cover the inside of the next corner: sit on the inside of the racing line, as far as
         // the edge of the track. The line only shifts a few metres, so the corner speed profile
         // of the racing line stays valid and the car stays on the track.
-        defendTargetLat = THREE.MathUtils.clamp(baseLat + cornerInside * 2.8, cornerInside > 0 ? -edgeL : -edgeR, cornerInside > 0 ? edgeR : edgeL);
+        defendTargetLat = THREE.MathUtils.clamp(baseLat + cornerInside * 2.0, cornerInside > 0 ? -edgeL : -edgeR, cornerInside > 0 ? edgeR : edgeL);
         defending = true;
         ai.defendSide = cornerInside;
       } else if (behindGapM < 30 && Math.abs(behindLat - baseLat) > 1.0) {
         // Straight: move across to the side the attacker is using, up to 4 m off the line.
-        defendTargetLat = THREE.MathUtils.clamp(behindLat, baseLat - 4.0, baseLat + 4.0);
+        defendTargetLat = THREE.MathUtils.clamp(behindLat, baseLat - 3.0, baseLat + 3.0);
         defendTargetLat = THREE.MathUtils.clamp(defendTargetLat, -edgeL, edgeR);
         defending = true;
         ai.defendSide = Math.sign(behindLat - baseLat) || 1;
@@ -2928,7 +2929,7 @@ function stepAiPhysics(dt) {
       const maxTactOff = THREE.MathUtils.lerp(2.8, 0.9, cornerBlend);
       wantOffset = THREE.MathUtils.clamp(wantOffset, -maxTactOff, maxTactOff);
     }
-    ai.tactOffset = THREE.MathUtils.lerp(ai.tactOffset || 0, wantOffset, THREE.MathUtils.clamp(dt * (defending && !attacking ? 3.6 : 3.0), 0, 1));
+    ai.tactOffset = THREE.MathUtils.lerp(ai.tactOffset || 0, wantOffset, THREE.MathUtils.clamp(dt * (defending && !attacking ? 4.0 : 3.4), 0, 1));
 
     // Wheel-to-wheel: if a car is alongside, leave it a car width. Never steer into it.
     // This target also feeds the steering below, so a defending car stops at a car width
@@ -2968,7 +2969,7 @@ function stepAiPhysics(dt) {
     const maxSteerRad = THREE.MathUtils.lerp(0.66, 0.22, THREE.MathUtils.clamp(speedMs / 65, 0, 1));
     let targetSteer = steerForCurvature(kappaCmd, speedMs, (COMPOUND_GRIP[ai.compound] || 1.0), ai.wingLevel, ai.axPrev || 0);
     targetSteer = THREE.MathUtils.clamp(targetSteer, -maxSteerRad, maxSteerRad);
-    ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 13);
+    ai.steerAngle = THREE.MathUtils.lerp(ai.steerAngle, targetSteer, dt * 16);
 
     // ---------- Speed control: follow the precomputed speed profile ----------
     // ai.vProf holds this driver's corner limit plus the full-braking envelope of every
@@ -2997,28 +2998,29 @@ function stepAiPhysics(dt) {
       const iA = nearest.index;
       profSlope = (ai.vProf[iA] - ai.vProf[(iA + 1) % TRACK_SAMPLES]) / (trackSamples[iA].lineSpacing || ds);
     }
-    const aNeed = profSlope * speedMs + 1.4 * overSpeed;
+    const aNeed = profSlope * speedMs + 1.0 * overSpeed;
     // Decel a car gets for free by lifting off the throttle (engine braking + aero drag +
     // rolling resistance). Below this, the AI coasts instead of braking.
     const coastCap = 1.0 + 0.45 * speedMs * speedMs / 1250;
-    if (aNeed > coastCap) {
-      const excess = aNeed - coastCap * 0.6;
-      wantBrake = THREE.MathUtils.clamp(excess / aiBrakeDecel(speedMs), 0.12, 1.0);
+    if (aNeed > coastCap + 1.2) {
+      const excess = aNeed - coastCap;
+      wantBrake = THREE.MathUtils.clamp(excess / aiBrakeDecel(speedMs), 0.10, 1.0);
       wantThrottle = 0.0;
-    } else if (aNeed > 0.6) {
+    } else if (aNeed > 1.2) {
       // Coast: lift the throttle, do not brake.
       wantBrake = 0.0;
       wantThrottle = 0.0;
     } else {
       wantBrake = 0.0;
-      wantThrottle = 1.0;
+      // Full send when the profile allows it; ease in near the limit.
+      wantThrottle = overSpeed < -3 ? 1.0 : THREE.MathUtils.clamp(1.0 - Math.max(0, overSpeed) / 4, 0.55, 1.0);
     }
     // Recover after a hit or a big slide: ease off and let steering catch the car
     const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
     if (yawError && !diving) {
-      wantThrottle = Math.min(wantThrottle, 0.70);
+      wantThrottle = Math.min(wantThrottle, 0.75);
     }
-    ai.throttle = THREE.MathUtils.lerp(ai.throttle, wantThrottle, dt * 14);
+    ai.throttle = THREE.MathUtils.lerp(ai.throttle, wantThrottle, dt * 20);
     ai.brake = THREE.MathUtils.lerp(ai.brake, wantBrake, dt * 16);
     ai.handbrake = false;
 
@@ -4502,7 +4504,7 @@ const CAR_PHYS = {
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 0.985, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+const AI_TUNE = { cornerGrip: 1.0, steerOmega: 2.2, steerZeta: 0.86, previewTime: 0.13 };
 
 function engineTorqueAt(rpm) {
   const x = (rpm - CAR_PHYS.torquePeakRpm) / CAR_PHYS.torqueSpan;
