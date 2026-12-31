@@ -252,6 +252,12 @@ function applyGraphicsTier(tier) {
 
   if (scene.fog) scene.fog.density = themeFogDensity * currentFogMultiplier;
 
+  // Cinematic post FX, wet puddle reflections and sun shafts run on medium and ultra only.
+  postFX.enabled = effective !== 'low';
+  if (postFX.material) resizePostFX();
+  if (puddleReflector) puddleReflector.visible = effective !== 'low';
+  if (sunShaftGroup) sunShaftGroup.visible = effective !== 'low';
+
   const quickBtn = document.getElementById('graphicsQuickBtn');
   if (quickBtn) quickBtn.textContent = `GFX · ${effective.toUpperCase()}`;
 
@@ -297,7 +303,7 @@ renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 if (THREE.ACESFilmicToneMapping !== undefined) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1.10;
 }
 // Use linear output so authored hex colors and textures display as intended (sRGB output made the scene washed out/white).
 if (THREE.LinearEncoding !== undefined) {
@@ -307,6 +313,121 @@ if (THREE.LinearEncoding !== undefined) {
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x131e33, 0.0005);
 const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 3400);
+
+// --- CINEMATIC POST FX: speed motion blur, film grade, vignette and grain ---
+const POST_VERTEX_SHADER = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+const POST_FRAGMENT_SHADER = `
+  uniform sampler2D tDiffuse;
+  uniform vec2 uResolution;
+  uniform float uTime;
+  uniform float uBlur;
+  varying vec2 vUv;
+
+  vec3 sceneAt(vec2 uv) {
+    return texture2D(tDiffuse, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+  }
+
+  void main() {
+    vec2 uv = vUv;
+    float speed = clamp(uBlur, 0.0, 1.0);
+    vec2 center = vec2(0.5, 0.54);
+    vec2 dir = uv - center;
+    vec3 col = vec3(0.0);
+    float total = 0.0;
+    // Radial zoom blur grows with speed; the centre stays sharp like a lens focus.
+    for (int i = 0; i < 10; i++) {
+      float f = float(i) / 9.0;
+      float scale = 1.0 - f * speed * 0.030 * (0.35 + dot(dir, dir) * 2.4);
+      vec2 suv = center + dir * scale + vec2(-f * speed * 0.007, 0.0);
+      float w = 1.0 - f * 0.55;
+      float ca = (f - 0.5) * speed * 0.0014;
+      col.r += sceneAt(suv + dir * ca).r * w;
+      col.g += sceneAt(suv).g * w;
+      col.b += sceneAt(suv - dir * ca).b * w;
+      total += w;
+    }
+    col /= total;
+
+    // Filmic golden-hour grade: gentle contrast, warm highlights, cool shadows.
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = (col - 0.5) * 1.07 + 0.5;
+    col = mix(vec3(luma), col, 1.12);
+    col += vec3(0.010, 0.017, 0.032) * (1.0 - clamp(luma, 0.0, 1.0));
+    col *= mix(vec3(1.0), vec3(1.055, 1.012, 0.948), smoothstep(0.25, 0.95, luma));
+    col = col / (1.0 + max(col - 0.85, 0.0) * 0.35);
+
+    // Soft film vignette and fine grain.
+    vec2 vuv = uv - 0.5;
+    vuv.x *= uResolution.x / max(1.0, uResolution.y);
+    float vig = smoothstep(0.95, 0.28, length(vuv) * 1.15);
+    col *= mix(vec3(0.74, 0.76, 0.84), vec3(1.0), vig);
+    float grain = fract(sin(dot(uv * uResolution + uTime * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    col += grain * 0.018;
+    gl_FragColor = vec4(max(col, 0.0), 1.0);
+  }
+`;
+const postFX = {
+  enabled: false,
+  blur: 0,
+  target: null,
+  material: null,
+  quadScene: new THREE.Scene(),
+  quadCamera: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+};
+(function initPostFX() {
+  const rt = new THREE.WebGLRenderTarget(1, 1, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    stencilBuffer: false
+  });
+  rt.texture.generateMipmaps = false;
+  postFX.target = rt;
+  postFX.material = new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: rt.texture },
+      uResolution: { value: new THREE.Vector2(1, 1) },
+      uTime: { value: 0 },
+      uBlur: { value: 0 }
+    },
+    vertexShader: POST_VERTEX_SHADER,
+    fragmentShader: POST_FRAGMENT_SHADER,
+    depthTest: false,
+    depthWrite: false
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postFX.material);
+  quad.frustumCulled = false;
+  postFX.quadScene.add(quad);
+  resizePostFX();
+})();
+function resizePostFX() {
+  if (!postFX.target || !postFX.material) return;
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const w = Math.max(1, Math.floor(size.x));
+  const h = Math.max(1, Math.floor(size.y));
+  postFX.target.setSize(w, h);
+  postFX.material.uniforms.uResolution.value.set(w, h);
+}
+function renderFrame() {
+  postFX.material.uniforms.uTime.value = performance.now() * 0.001;
+  postFX.material.uniforms.uBlur.value = postFX.blur;
+  if (!postFX.enabled) {
+    renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+    return;
+  }
+  // Scene goes to an off-screen target, then the grade and blur pass goes to the canvas.
+  renderer.setRenderTarget(postFX.target);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postFX.quadScene, postFX.quadCamera);
+}
 
 const hemiLight = new THREE.HemisphereLight(0xffedd5, 0x1e293b, 1.15);
 scene.add(hemiLight);
@@ -366,6 +487,25 @@ let environmentPropsGroup = new THREE.Group();
 scene.add(environmentPropsGroup);
 
 let proceduralGrassTexture = null;
+let proceduralGrassNormalTexture = null;
+function generateProceduralGrassNormalTexture() {
+  if (proceduralGrassNormalTexture) return proceduralGrassNormalTexture;
+  const S = 256;
+  const height = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      height[y * S + x] = 0.5 + (fbmTile(u, v, 6, 4, 131) - 0.5) * 0.85 + (Math.random() - 0.5) * 0.12;
+    }
+  }
+  const tex = buildNormalTextureFromHeight(height, S, S, 2.2);
+  tex.repeat.set(190, 190);
+  if (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  }
+  proceduralGrassNormalTexture = tex;
+  return tex;
+}
 function generateProceduralGrassTexture() {
   if (proceduralGrassTexture) return proceduralGrassTexture;
   const c = document.createElement('canvas');
@@ -410,7 +550,14 @@ function generateProceduralGrassTexture() {
 
 let groundMesh = new THREE.Mesh(
   new THREE.PlaneGeometry(5400, 5400),
-  new THREE.MeshLambertMaterial({ map: generateProceduralGrassTexture(), color: 0x152c1e })
+  new THREE.MeshStandardMaterial({
+    map: generateProceduralGrassTexture(),
+    normalMap: generateProceduralGrassNormalTexture(),
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0x1b3324,
+    roughness: 0.96,
+    metalness: 0.0
+  })
 );
 groundMesh.rotation.x = -Math.PI / 2;
 groundMesh.position.y = -0.25;
@@ -834,6 +981,9 @@ function layoutMistBanks() {
 }
 
 function updateAtmosphereMotion(dt) {
+  if (puddleReflector && puddleReflector.material && puddleReflector.material.uniforms.uTime) {
+    puddleReflector.material.uniforms.uTime.value += dt;
+  }
   for (let i = 0; i < cloudSprites.length; i++) {
     const sp = cloudSprites[i];
     if (!sp.visible) continue;
@@ -860,7 +1010,7 @@ function clearEnvironmentGroup() {
       if (o.material) {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         mats.forEach((m) => {
-          if (m.map) m.map.dispose();
+          if (m.map && !(m.userData && m.userData.keepMap)) m.map.dispose();
           m.dispose();
         });
       }
@@ -925,12 +1075,68 @@ function getTreeGeometries() {
   return treeGeometryCache;
 }
 
+// --- Shared contact AO decals and translucent foliage shading ---
+let aoDiscTexture = null;
+function getContactShadowTexture() {
+  if (aoDiscTexture) return aoDiscTexture;
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  g.addColorStop(0.0, 'rgba(0,0,0,0.92)');
+  g.addColorStop(0.40, 'rgba(0,0,0,0.62)');
+  g.addColorStop(0.78, 'rgba(0,0,0,0.18)');
+  g.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  aoDiscTexture = new THREE.CanvasTexture(c);
+  return aoDiscTexture;
+}
+function createCarContactShadow() {
+  const mat = new THREE.MeshBasicMaterial({
+    map: getContactShadowTexture(),
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    color: 0x000000,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4
+  });
+  mat.userData.keepMap = true;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.035;
+  mesh.scale.set(3.7, 1, 6.2);
+  mesh.renderOrder = 2;
+  mesh.userData.fxDecal = true;
+  return mesh;
+}
+function applyFoliageSubsurface(mat, glowHex, strength) {
+  const glow = new THREE.Color(glowHex);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSSSColor = { value: glow };
+    shader.uniforms.uSSSStrength = { value: strength };
+    shader.vertexShader = 'varying vec3 vSSSN;\nvarying vec3 vSSSV;\n' + shader.vertexShader.replace(
+      '#include <project_vertex>',
+      '#include <project_vertex>\n  vSSSN = normalize(normalMatrix * objectNormal);\n  vSSSV = -mvPosition.xyz;'
+    );
+    shader.fragmentShader = 'uniform vec3 uSSSColor;\nuniform float uSSSStrength;\nvarying vec3 vSSSN;\nvarying vec3 vSSSV;\n' + shader.fragmentShader.replace(
+      'gl_FragColor = vec4( outgoingLight, diffuseColor.a );',
+      'float sssFacing = abs(dot(normalize(vSSSV), normalize(vSSSN)));\n  float sssRim = pow(1.0 - sssFacing, 2.2);\n  outgoingLight += uSSSColor * uSSSStrength * (0.35 + 0.65 * sssRim);\n  gl_FragColor = vec4( outgoingLight, diffuseColor.a );'
+    );
+  };
+  mat.customProgramCacheKey = () => 'sss-' + glowHex + '-' + strength;
+}
+
 function addInstancedTrees(placements, leafColor) {
   if (!placements.length) return;
   const geos = getTreeGeometries();
   const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5b4130 });
   const coniferMat = new THREE.MeshLambertMaterial({ color: 0x245430 });
   const broadleafMat = new THREE.MeshLambertMaterial({ color: leafColor });
+  applyFoliageSubsurface(coniferMat, 0xffc36b, 0.34);
+  applyFoliageSubsurface(broadleafMat, 0xffc97a, 0.42);
   const dummy = new THREE.Object3D();
   const tintColor = new THREE.Color();
   ['conifer', 'broadleaf'].forEach((species) => {
@@ -961,6 +1167,28 @@ function addInstancedTrees(placements, leafColor) {
     leafMesh.receiveShadow = true;
     environmentPropsGroup.add(trunkMesh, leafMesh);
   });
+
+  // Contact AO discs under every tree trunk.
+  const aoMat = new THREE.MeshBasicMaterial({
+    map: getContactShadowTexture(), transparent: true, opacity: 0.58, depthWrite: false,
+    color: 0x000000, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+  });
+  aoMat.userData.keepMap = true;
+  const aoGeo = new THREE.PlaneGeometry(1, 1);
+  aoGeo.rotateX(-Math.PI / 2);
+  const aoMesh = new THREE.InstancedMesh(aoGeo, aoMat, placements.length);
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    dummy.position.set(p.x, p.y + 0.06, p.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(p.scale * 6.8, 1, p.scale * 6.8);
+    dummy.updateMatrix();
+    aoMesh.setMatrixAt(i, dummy.matrix);
+  }
+  aoMesh.instanceMatrix.needsUpdate = true;
+  aoMesh.frustumCulled = false;
+  aoMesh.renderOrder = 2;
+  environmentPropsGroup.add(aoMesh);
 }
 
 function isClearOfTrack(px, pz, margin) {
@@ -1022,80 +1250,195 @@ function buildTrackTrees(themeKey) {
 
 // --- PROCEDURAL ZERO-BANDWIDTH TEXTURE & SHADER GENERATORS ---
 let proceduralAsphaltTexture = null;
-let proceduralAsphaltBump = null;
+let proceduralAsphaltNormal = null;
+let proceduralAsphaltRoughness = null;
+let proceduralAsphaltBump = null; // legacy height handle, kept for compatibility
+let proceduralDirtTexture = null;
+let proceduralDirtNormal = null;
 let proceduralWallTexture = null;
+let proceduralWallNormal = null;
 let proceduralCarbonTexture = null;
 let proceduralTireTexture = null;
 // (proceduralGrassTexture is declared above groundMesh)
 
+// --- Tiling procedural noise tools (used by tarmac, dirt, grass and walls) ---
+function hash2D(ix, iy, seed) {
+  let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+function valueNoiseTile(x, y, period, seed) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const tx = x - xi, ty = y - yi;
+  const u = tx * tx * (3 - 2 * tx), v = ty * ty * (3 - 2 * ty);
+  const p = Math.max(1, Math.round(period));
+  const x0 = ((xi % p) + p) % p, y0 = ((yi % p) + p) % p;
+  const x1 = (x0 + 1) % p, y1 = (y0 + 1) % p;
+  const a = hash2D(x0, y0, seed), b = hash2D(x1, y0, seed);
+  const c = hash2D(x0, y1, seed), d = hash2D(x1, y1, seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbmTile(u, v, baseFreq, octaves, seed) {
+  let freq = baseFreq, amp = 0.5, sum = 0, norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * valueNoiseTile(u * freq, v * freq, freq, seed + o * 97);
+    norm += amp; freq *= 2; amp *= 0.5;
+  }
+  return sum / norm;
+}
+function buildNormalTextureFromHeight(height, w, h, strength) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const hl = height[y * w + ((x - 1 + w) % w)];
+      const hr = height[y * w + ((x + 1) % w)];
+      const hu = height[((y - 1 + h) % h) * w + x];
+      const hd = height[((y + 1) % h) * w + x];
+      let nx = (hl - hr) * strength;
+      let ny = (hd - hu) * strength;
+      let nz = 1.0;
+      const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+      const i = (y * w + x) * 4;
+      d[i] = (nx * 0.5 + 0.5) * 255;
+      d[i + 1] = (ny * 0.5 + 0.5) * 255;
+      d[i + 2] = (nz * 0.5 + 0.5) * 255;
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 function generateProceduralAsphaltTexture() {
   if (proceduralAsphaltTexture) return proceduralAsphaltTexture;
+  const S = 512;
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = S; c.height = S;
   const ctx = c.getContext('2d');
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = S; roughCanvas.height = S;
+  const rCtx = roughCanvas.getContext('2d');
+  const rImg = rCtx.createImageData(S, S);
+  const rdata = rImg.data;
+  const height = new Float32Array(S * S);
 
-  // Base asphalt dark tarmac
-  ctx.fillStyle = '#20242d';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Micro-aggregate gravel noise (grainy tarmac surface) + matching bump heightmap
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = 512;
-  bumpCanvas.height = 512;
-  const bCtx = bumpCanvas.getContext('2d');
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, 512, 512);
-
-  const imgData = ctx.getImageData(0, 0, 512, 512);
-  const bumpData = bCtx.getImageData(0, 0, 512, 512);
-  const data = imgData.data;
-  const bdata = bumpData.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const noise = (Math.random() - 0.5) * 44;
-    data[i] = Math.min(255, Math.max(0, data[i] + noise));
-    data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise));
-    data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise + 3));
-
-    const bVal = Math.min(255, Math.max(0, 128 + noise * 2.4));
-    bdata[i] = bVal;
-    bdata[i + 1] = bVal;
-    bdata[i + 2] = bVal;
+  // fBM patches + aggregate grain create the colour, height and wetness at once.
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      const broad = fbmTile(u, v, 3, 4, 11);
+      const mid = fbmTile(u, v, 14, 3, 37);
+      const patch = fbmTile(u, v, 4, 3, 71);
+      const grain = Math.random();
+      const hVal = 0.5 + (broad - 0.5) * 0.34 + (mid - 0.5) * 0.26 + (grain - 0.5) * 0.22;
+      const idx = y * S + x;
+      height[idx] = hVal;
+      const wet = Math.max(0, Math.min(1, (patch + (broad - 0.5) * 0.24 - 0.52) / 0.16));
+      const shade = 0.72 + hVal * 0.58;
+      const wetDark = 1.0 - wet * 0.24;
+      const i = idx * 4;
+      data[i] = Math.max(0, Math.min(255, (30 + broad * 12 - 6) * shade * wetDark));
+      data[i + 1] = Math.max(0, Math.min(255, (34 + mid * 8 - 4) * shade * wetDark));
+      data[i + 2] = Math.max(0, Math.min(255, (43 + broad * 14 - 6 + (grain - 0.5) * 8) * shade * wetDark));
+      data[i + 3] = 255;
+      // Wet patches are slick (dark roughness), dry tarmac is matte.
+      const rough = Math.max(16, Math.min(235, (0.80 - wet * 0.70 + (grain - 0.5) * 0.08) * 255));
+      rdata[i] = rough; rdata[i + 1] = rough; rdata[i + 2] = rough; rdata[i + 3] = 255;
+    }
   }
-  ctx.putImageData(imgData, 0, 0);
-  bCtx.putImageData(bumpData, 0, 0);
+  ctx.putImageData(img, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
 
   // Racing line rubbering-in tire streaks down center
-  const rubberGrad = ctx.createLinearGradient(0, 0, 512, 0);
+  const rubberGrad = ctx.createLinearGradient(0, 0, S, 0);
   rubberGrad.addColorStop(0.0, 'rgba(10, 12, 16, 0.0)');
   rubberGrad.addColorStop(0.28, 'rgba(12, 14, 18, 0.42)');
   rubberGrad.addColorStop(0.5, 'rgba(8, 10, 14, 0.68)');
   rubberGrad.addColorStop(0.72, 'rgba(12, 14, 18, 0.42)');
   rubberGrad.addColorStop(1.0, 'rgba(10, 12, 16, 0.0)');
   ctx.fillStyle = rubberGrad;
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, S, S);
 
-  // Crisp FIA Track Edge White Boundary Lines
+  // Crisp FIA track edge white lines
   ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
-  ctx.fillRect(8, 0, 8, 512);
-  ctx.fillRect(496, 0, 8, 512);
+  ctx.fillRect(8, 0, 8, S);
+  ctx.fillRect(S - 16, 0, 8, S);
 
   proceduralAsphaltTexture = new THREE.CanvasTexture(c);
   proceduralAsphaltTexture.wrapS = THREE.RepeatWrapping;
   proceduralAsphaltTexture.wrapT = THREE.RepeatWrapping;
-  proceduralAsphaltTexture.repeat.set(1, 40);
+  // Track UVs already repeat every 12 samples, so one texture repeat per tile.
+  proceduralAsphaltTexture.repeat.set(1, 1);
 
-  proceduralAsphaltBump = new THREE.CanvasTexture(bumpCanvas);
-  proceduralAsphaltBump.wrapS = THREE.RepeatWrapping;
-  proceduralAsphaltBump.wrapT = THREE.RepeatWrapping;
-  proceduralAsphaltBump.repeat.set(1, 40);
+  proceduralAsphaltNormal = buildNormalTextureFromHeight(height, S, S, 2.6);
+  proceduralAsphaltNormal.repeat.set(1, 1);
+
+  proceduralAsphaltRoughness = new THREE.CanvasTexture(roughCanvas);
+  proceduralAsphaltRoughness.wrapS = THREE.RepeatWrapping;
+  proceduralAsphaltRoughness.wrapT = THREE.RepeatWrapping;
+  proceduralAsphaltRoughness.repeat.set(1, 1);
 
   if (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
     const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     proceduralAsphaltTexture.anisotropy = aniso;
-    proceduralAsphaltBump.anisotropy = aniso;
+    proceduralAsphaltNormal.anisotropy = aniso;
+    proceduralAsphaltRoughness.anisotropy = aniso;
   }
   return proceduralAsphaltTexture;
+}
+
+// Dirt and gravel shoulder texture: colour, height and normal from layered noise.
+function generateProceduralDirtTexture() {
+  if (proceduralDirtTexture) return proceduralDirtTexture;
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = S; c.height = S;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  const height = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      const broad = fbmTile(u, v, 4, 4, 203);
+      const grit = fbmTile(u, v, 26, 2, 227);
+      const pebble = Math.random();
+      const hVal = 0.5 + (broad - 0.5) * 0.5 + (grit - 0.5) * 0.35 + (pebble - 0.5) * 0.2;
+      const idx = y * S + x;
+      height[idx] = hVal;
+      const shade = 0.74 + hVal * 0.48;
+      const warm = (broad - 0.5) * 22;
+      const i = idx * 4;
+      data[i] = Math.max(0, Math.min(255, (198 + warm) * shade));
+      data[i + 1] = Math.max(0, Math.min(255, (184 + warm * 0.7) * shade));
+      data[i + 2] = Math.max(0, Math.min(255, (160 + warm * 0.4) * shade));
+      data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  proceduralDirtTexture = new THREE.CanvasTexture(c);
+  proceduralDirtTexture.wrapS = THREE.RepeatWrapping;
+  proceduralDirtTexture.wrapT = THREE.RepeatWrapping;
+  proceduralDirtNormal = buildNormalTextureFromHeight(height, S, S, 2.1);
+  proceduralDirtNormal.repeat.set(1, 1);
+  if (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
+    const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    proceduralDirtTexture.anisotropy = aniso;
+    proceduralDirtNormal.anisotropy = aniso;
+  }
+  return proceduralDirtTexture;
 }
 
 function generateProceduralWallTexture() {
@@ -1137,6 +1480,22 @@ function generateProceduralWallTexture() {
   proceduralWallTexture.wrapS = THREE.RepeatWrapping;
   proceduralWallTexture.wrapT = THREE.ClampToEdgeWrapping || THREE.RepeatWrapping;
   return proceduralWallTexture;
+}
+
+function generateProceduralWallNormal() {
+  if (proceduralWallNormal) return proceduralWallNormal;
+  const W = 256, H = 128;
+  const height = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const u = x / W, v = y / H;
+      const panelSeam = Math.abs((u * 4) % 1 - 0.5) < 0.035 ? -0.22 : 0;
+      const coping = y < 9 ? 0.30 : 0;
+      height[y * W + x] = 0.5 + (fbmTile(u, v, 8, 3, 311) - 0.5) * 0.55 + panelSeam + coping;
+    }
+  }
+  proceduralWallNormal = buildNormalTextureFromHeight(height, W, H, 1.8);
+  return proceduralWallNormal;
 }
 
 function generateProceduralCarbonTexture() {
@@ -1499,12 +1858,255 @@ function markKerbsAndSausages(samples) {
   }
 }
 
+// --- Wet puddle planar reflections, guardrail contact AO and sun shafts ---
+let puddleReflector = null;
+let sunShaftGroup = new THREE.Group();
+scene.add(sunShaftGroup);
+let wallAOTexture = null;
+let sunShaftTexture = null;
+
+const WET_PUDDLE_SHADER = {
+  uniforms: {
+    color: { value: null },
+    tDiffuse: { value: null },
+    textureMatrix: { value: null },
+    uOpacity: { value: 0.56 },
+    uTime: { value: 0 }
+  },
+  vertexShader: `
+    uniform mat4 textureMatrix;
+    varying vec4 vUv;
+    varying vec2 vLocalUv;
+    void main() {
+      vLocalUv = uv;
+      vUv = textureMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 color;
+    uniform sampler2D tDiffuse;
+    uniform float uOpacity;
+    uniform float uTime;
+    varying vec4 vUv;
+    varying vec2 vLocalUv;
+    void main() {
+      float r = length(vLocalUv * 2.0 - 1.0);
+      float edge = 1.0 - smoothstep(0.70, 1.0, r);
+      vec4 proj = vUv;
+      proj.xy += vec2(sin(vLocalUv.y * 17.0 + uTime * 1.7), cos(vLocalUv.x * 15.0 + uTime * 1.3)) * 0.011 * proj.w;
+      vec3 reflected = texture2DProj(tDiffuse, proj).rgb;
+      vec3 col = mix(reflected, color, 0.14);
+      gl_FragColor = vec4(col, uOpacity * edge);
+    }
+  `
+};
+
+function getWallAOTexture() {
+  if (wallAOTexture) return wallAOTexture;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 8;
+  const ctx = c.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 64, 0);
+  g.addColorStop(0.0, 'rgba(0,0,0,0.92)');
+  g.addColorStop(0.45, 'rgba(0,0,0,0.42)');
+  g.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 8);
+  wallAOTexture = new THREE.CanvasTexture(c);
+  wallAOTexture.wrapS = THREE.ClampToEdgeWrapping;
+  wallAOTexture.wrapT = THREE.RepeatWrapping;
+  return wallAOTexture;
+}
+
+// Soft dark strip along the foot of both guardrails.
+function buildWallContactAO() {
+  if (!trackSamples.length) return;
+  const pos = [], uv = [], idx = [];
+  const N = TRACK_SAMPLES;
+  for (let i = 0; i <= N; i++) {
+    const s = trackSamples[i % N];
+    for (let side = -1; side <= 1; side += 2) {
+      const near = s.pt.clone().addScaledVector(s.right, side * (s.wallOff - 0.06));
+      const far = s.pt.clone().addScaledVector(s.right, side * (s.wallOff - 0.95));
+      pos.push(near.x, near.y + 0.030, near.z, far.x, far.y + 0.030, far.z);
+      const v = i / 8;
+      uv.push(0, v, 1, v);
+    }
+  }
+  for (let i = 0; i < N; i++) {
+    for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+      const a = (i * 2 + sideIdx) * 2;
+      const b = (((i + 1) % N) * 2 + sideIdx) * 2;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  const mat = new THREE.MeshBasicMaterial({
+    map: getWallAOTexture(), transparent: true, opacity: 0.62, depthWrite: false,
+    color: 0x000000, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+  });
+  mat.userData.keepMap = true;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 2;
+  circuitGroup.add(mesh);
+}
+
+// Puddles share one planar reflection pass (Reflector renders the mirrored scene to a texture).
+function buildWetPuddles() {
+  if (typeof THREE.Reflector === 'undefined' || !trackSamples.length) return;
+  let base = null, bestScore = Infinity;
+  for (let i = 0; i < TRACK_SAMPLES; i += 2) {
+    const s = trackSamples[i];
+    if (Math.abs(s.curvature) > 0.06) continue;
+    const score = Math.abs(s.pt.y) * 4 + Math.abs(s.curvature) * 20;
+    if (score < bestScore) { bestScore = score; base = s; }
+  }
+  if (!base) return;
+  const planeY = base.pt.y + 0.05;
+  const centers = [];
+  let lastIdx = -999;
+  for (let step = 0; step < TRACK_SAMPLES && centers.length < 9; step += 3) {
+    const idx = (base.i + step) % TRACK_SAMPLES;
+    if (idx - lastIdx < 32) continue;
+    const s = trackSamples[idx];
+    if (Math.abs(s.pt.y - base.pt.y) > 0.09 || Math.abs(s.curvature) > 0.07) continue;
+    const lat = (centers.length % 2 === 0 ? -1 : 1) * (0.12 + Math.random() * 0.34) * (s.halfW || 10);
+    centers.push({
+      x: s.pt.x + s.right.x * lat,
+      z: s.pt.z + s.right.z * lat,
+      rx: 1.3 + Math.random() * 1.7,
+      rz: 4.0 + Math.random() * 5.5
+    });
+    lastIdx = idx;
+  }
+  if (!centers.length) return;
+
+  const pos = [], uv = [], idx = [];
+  const SEG = 18;
+  centers.forEach((c) => {
+    const baseV = pos.length / 3;
+    for (let k = 0; k <= SEG; k++) {
+      const a = (k / SEG) * Math.PI * 2;
+      for (let r = 0; r <= 1; r++) {
+        const dx = Math.cos(a) * c.rx * r;
+        const dz = Math.sin(a) * c.rz * r;
+        // Local plane XY: rotation X = -90 deg maps local +Y to world -Z.
+        pos.push(c.x + dx, -(c.z + dz), 0);
+        uv.push(0.5 + Math.cos(a) * r * 0.5, 0.5 + Math.sin(a) * r * 0.5);
+      }
+    }
+    for (let k = 0; k < SEG; k++) {
+      const a = baseV + k * 2;
+      const b = a + 2;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+
+  const eff = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
+  const texSize = eff === 'ultra' ? 512 : 256;
+  const mesh = new THREE.Reflector(geo, {
+    clipBias: 0.003,
+    textureWidth: texSize,
+    textureHeight: texSize,
+    color: 0x7f93a6,
+    shader: WET_PUDDLE_SHADER
+  });
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = planeY;
+  mesh.renderOrder = 2;
+  mesh.material.transparent = true;
+  mesh.material.depthWrite = false;
+  mesh.material.uniforms.uOpacity.value = 0.56;
+  mesh.visible = eff !== 'low';
+  circuitGroup.add(mesh);
+  puddleReflector = mesh;
+}
+
+function getSunShaftTexture() {
+  if (sunShaftTexture) return sunShaftTexture;
+  const W = 96, H = 384;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const d = img.data;
+  for (let y = 0; y < H; y++) {
+    const t = y / H;
+    const fade = Math.min(1, t / 0.12) * (1.0 - Math.min(1, Math.max(0, (t - 0.45) / 0.55)));
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1) - 0.5;
+      const band = Math.exp(-(u * u) / 0.045) * (0.75 + 0.25 * Math.cos(u * 22.0));
+      const i = (y * W + x) * 4;
+      d[i] = 255; d[i + 1] = 246; d[i + 2] = 230;
+      d[i + 3] = Math.max(0, Math.min(255, band * fade * 235));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  sunShaftTexture = new THREE.CanvasTexture(c);
+  return sunShaftTexture;
+}
+
+function disposeSunShafts() {
+  while (sunShaftGroup.children.length > 0) sunShaftGroup.remove(sunShaftGroup.children[0]);
+}
+
+// Soft additive beams that slant down through the tree line in the sun direction.
+function buildSunShafts() {
+  disposeSunShafts();
+  if (!trackSamples.length) return;
+  const tex = getSunShaftTexture();
+  const downSun = SUN_OFFSET.clone().normalize().negate();
+  const beamQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), downSun);
+  sunShaftGroup.quaternion.identity();
+  const eff = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
+  sunShaftGroup.visible = eff !== 'low';
+  for (let k = 0; k < 14; k++) {
+    const s = trackSamples[Math.floor((k + 0.5) / 14 * TRACK_SAMPLES) % TRACK_SAMPLES];
+    const side = k % 2 === 0 ? -1 : 1;
+    const off = (s.wallOff || WALL_OFFSET) + 14 + Math.random() * 23;
+    const target = s.pt.clone().addScaledVector(s.right, side * off);
+    const center = target.clone().addScaledVector(SUN_OFFSET, 30).add(new THREE.Vector3(0, 1.5, 0));
+    const w = 8 + Math.random() * 11;
+    const l = 70 + Math.random() * 26;
+    const geom = new THREE.PlaneGeometry(w, l);
+    for (let cross = 0; cross < 2; cross++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex, transparent: true, opacity: 0.055 + Math.random() * 0.07, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide, color: 0xffd6a0, fog: false
+      });
+      mat.userData.keepMap = true;
+      const mesh = new THREE.Mesh(geom, mat);
+      // Aim the long axis along the sunlight, then cross the two planes around that axis.
+      mesh.quaternion.copy(beamQuat);
+      mesh.rotateY(cross * Math.PI / 2);
+      mesh.position.copy(center);
+      mesh.renderOrder = 4;
+      mesh.frustumCulled = false;
+      sunShaftGroup.add(mesh);
+    }
+  }
+}
+
 function loadCircuit(circuitKey) {
   currentCircuitKey = circuitKey;
   const spec = CIRCUITS[circuitKey];
   document.getElementById('minimapTitle').textContent = spec.name;
   updateTrackRecordNote(circuitKey);
 
+  if (puddleReflector) {
+    const oldTarget = puddleReflector.getRenderTarget && puddleReflector.getRenderTarget();
+    if (oldTarget && oldTarget.dispose) oldTarget.dispose();
+    puddleReflector = null;
+  }
+  disposeSunShafts();
   while (circuitGroup.children.length > 0) {
     circuitGroup.remove(circuitGroup.children[0]);
   }
@@ -1618,7 +2220,7 @@ function loadCircuit(circuitKey) {
       sausageIdx.push(base + j, base + j + 1, base + 4 + j, base + j + 1, base + 5 + j, base + 4 + j);
     }
   };
-  const runoffPos = [], runoffCol = [], runoffIdx = [];
+  const runoffPos = [], runoffCol = [], runoffIdx = [], runoffUv = [];
   const wallPos = [], wallCol = [], wallIdx = [], wallUvs = [];
   const linePos = [], lineCol = [], lineIdx = [];
   const wallH = 1.35;
@@ -1644,6 +2246,8 @@ function loadCircuit(circuitKey) {
     const roColorR = s.hasSandR ? [0.76, 0.64, 0.45] : [0.20, 0.22, 0.26];
     runoffCol.push(roColorL[0], roColorL[1], roColorL[2], roColorL[0], roColorL[1], roColorL[2]);
     runoffCol.push(roColorR[0], roColorR[1], roColorR[2], roColorR[0], roColorR[1], roColorR[2]);
+    const roV = i / 6;
+    runoffUv.push(0, roV, 0.34, roV, 0.66, roV, 1, roV);
 
     const wL = s.pt.clone().addScaledVector(s.right, -s.wallOff);
     const wR = s.pt.clone().addScaledVector(s.right,  s.wallOff);
@@ -1774,15 +2378,19 @@ function loadCircuit(circuitKey) {
   aspGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
 
   const asphaltTex = generateProceduralAsphaltTexture();
+  const wetEnvMap = hdriEnvMap || proceduralEnvMap;
   const aspMesh = new THREE.Mesh(
     aspGeo,
     new THREE.MeshStandardMaterial({
       map: asphaltTex,
-      bumpMap: proceduralAsphaltBump,
-      bumpScale: 0.045,
-      color: 0xb4bac6,
-      roughness: 0.78,
-      metalness: 0.14
+      normalMap: proceduralAsphaltNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: proceduralAsphaltRoughness,
+      color: 0xc2c8d2,
+      roughness: 1.0,
+      metalness: 0.16,
+      envMap: wetEnvMap,
+      envMapIntensity: hdriEnvMap ? 0.42 : 0.95
     })
   );
   aspMesh.receiveShadow = true;
@@ -1791,9 +2399,19 @@ function loadCircuit(circuitKey) {
   const roGeo = new THREE.BufferGeometry();
   roGeo.setAttribute('position', new THREE.Float32BufferAttribute(runoffPos, 3));
   roGeo.setAttribute('color', new THREE.Float32BufferAttribute(runoffCol, 3));
+  roGeo.setAttribute('uv', new THREE.Float32BufferAttribute(runoffUv, 2));
   roGeo.setIndex(runoffIdx);
   roGeo.computeVertexNormals();
-  const roMesh = new THREE.Mesh(roGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  const dirtTex = generateProceduralDirtTexture();
+  const roMesh = new THREE.Mesh(roGeo, new THREE.MeshStandardMaterial({
+    map: dirtTex,
+    normalMap: proceduralDirtNormal,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    vertexColors: true,
+    roughness: 0.95,
+    metalness: 0.02,
+    side: THREE.DoubleSide
+  }));
   roMesh.receiveShadow = true;
   circuitGroup.add(roMesh);
 
@@ -1804,9 +2422,11 @@ function loadCircuit(circuitKey) {
   kGeo.computeVertexNormals();
   const kMesh = new THREE.Mesh(kGeo, new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.45,
-    bumpMap: proceduralAsphaltBump,
-    bumpScale: 0.025
+    roughness: 0.42,
+    normalMap: proceduralAsphaltNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    envMap: wetEnvMap,
+    envMapIntensity: hdriEnvMap ? 0.30 : 0.65
   }));
   kMesh.castShadow = true;
   kMesh.receiveShadow = true;
@@ -1832,9 +2452,12 @@ function loadCircuit(circuitKey) {
   wGeo.setIndex(wallIdx);
   wGeo.computeVertexNormals();
   const wallTex = generateProceduralWallTexture();
+  const wallNormal = generateProceduralWallNormal();
   const wMesh = new THREE.Mesh(wGeo, new THREE.MeshStandardMaterial({
     map: wallTex,
-    roughness: 0.52,
+    normalMap: wallNormal,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughness: 0.48,
     metalness: 0.18,
     side: THREE.DoubleSide
   }));
@@ -1942,6 +2565,9 @@ function loadCircuit(circuitKey) {
   });
 
   buildTrackTrees(spec.theme || circuitKey);
+  buildWallContactAO();
+  buildWetPuddles();
+  buildSunShafts();
 }
 
 // --- 4. 3D HIGH-FIDELITY SCULPTED GT3 CAR FACTORY ---
@@ -1949,15 +2575,18 @@ function createProceduralGT3CarModel(hexColor) {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
+  root.add(createCarContactShadow());
 
   const carbonTex = generateProceduralCarbonTexture();
   const envMap = getProceduralEnvMap();
 
   const envScale = hdriEnvMap ? 0.42 : 1.0; // Photo sky is brighter than the old procedural cube
-  const paintMat = new THREE.MeshStandardMaterial({
+  const paintMat = new THREE.MeshPhysicalMaterial({
     color: hexColor,
     metalness: 0.78,
     roughness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.07,
     envMap: envMap,
     envMapIntensity: 1.35 * envScale
   });
@@ -2291,6 +2920,9 @@ function createGT3CarModel(hexColor) {
     o.material = Array.isArray(o.material) ? cloned : cloned[0];
   });
   const carRoot = clone.getObjectByName('Collect_Hypercar') || clone;
+  const gltfAO = createCarContactShadow();
+  gltfAO.scale.set(3.5, 1, 6.0);
+  carRoot.add(gltfAO);
 
   // The wing nodes are in car space, so tilt them around the wing centre.
   const wingParts = ['Hypercar_Wing', 'Hypercar_WingTip_L', 'Hypercar_WingTip_R']
@@ -2486,6 +3118,202 @@ function updateSparkParticles(dt) {
   }
 }
 
+// --- POOLED DRIVING PARTICLES: tyre smoke, gravel kick-up and exhaust bursts ---
+let fxSoftTexture = null;
+function getFxSoftTexture() {
+  if (fxSoftTexture) return fxSoftTexture;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 31);
+  g.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.62)');
+  g.addColorStop(0.75, 'rgba(255,255,255,0.16)');
+  g.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  fxSoftTexture = new THREE.CanvasTexture(c);
+  return fxSoftTexture;
+}
+function createFxPool(max, blending) {
+  const positions = new Float32Array(max * 3);
+  const colors = new Float32Array(max * 3);
+  const sizes = new Float32Array(max);
+  const alphas = new Float32Array(max);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1).setUsage(THREE.DynamicDrawUsage));
+  geo.setDrawRange(0, 0);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: getFxSoftTexture() } },
+    vertexShader: `
+      attribute float aSize;
+      attribute float aAlpha;
+      attribute vec3 aColor;
+      varying float vAlpha;
+      varying vec3 vColor;
+      void main() {
+        vColor = aColor;
+        vAlpha = aAlpha;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = clamp(aSize * (190.0 / max(1.0, -mv.z)), 1.0, 190.0);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      varying float vAlpha;
+      varying vec3 vColor;
+      void main() {
+        vec4 t = texture2D(uMap, gl_PointCoord);
+        float a = t.a * vAlpha;
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(vColor, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: blending
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  points.renderOrder = 5;
+  scene.add(points);
+  return { max, list: [], geo, points, positions, colors, sizes, alphas };
+}
+const fxSmoke = createFxPool(240, THREE.NormalBlending);
+const fxGlow = createFxPool(120, THREE.AdditiveBlending);
+const fxPools = [fxSmoke, fxGlow];
+
+function spawnFx(pool, x, y, z, vx, vy, vz, life, size0, size1, r, g, b, a0, gravity, drag) {
+  if (pool.list.length >= pool.max) pool.list.shift();
+  pool.list.push({ x, y, z, vx, vy, vz, life: 0, maxLife: life, size0, size1, r, g, b, a0, gravity, drag });
+}
+function updateFxPool(pool, dt) {
+  const list = pool.list;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const p = list[i];
+    p.life += dt;
+    if (p.life >= p.maxLife) { list.splice(i, 1); continue; }
+    p.vy -= p.gravity * dt;
+    if (p.drag) { const d = Math.max(0, 1 - p.drag * dt); p.vx *= d; p.vy *= d; p.vz *= d; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+    const idx = i * 3;
+    pool.positions[idx] = p.x; pool.positions[idx + 1] = p.y; pool.positions[idx + 2] = p.z;
+    pool.colors[idx] = p.r; pool.colors[idx + 1] = p.g; pool.colors[idx + 2] = p.b;
+    const t = p.life / p.maxLife;
+    pool.sizes[i] = p.size0 + (p.size1 - p.size0) * t;
+    pool.alphas[i] = p.a0 * (1 - t) * (1 - t * 0.35);
+  }
+  pool.geo.setDrawRange(0, list.length);
+  const attrs = pool.geo.attributes;
+  attrs.position.needsUpdate = true;
+  attrs.aColor.needsUpdate = true;
+  attrs.aSize.needsUpdate = true;
+  attrs.aAlpha.needsUpdate = true;
+}
+function updateFxPools(dt) {
+  updateFxPool(fxSmoke, dt);
+  updateFxPool(fxGlow, dt);
+}
+
+function emitTireSmoke(x, y, z, dirX, dirZ, intensity, count) {
+  for (let i = 0; i < count; i++) {
+    const g = 0.72 + Math.random() * 0.14;
+    spawnFx(fxSmoke,
+      x + (Math.random() - 0.5) * 0.5, y + Math.random() * 0.18, z + (Math.random() - 0.5) * 0.5,
+      -dirX * (1.2 + Math.random() * 2.2) + car.vx * 0.10 + (Math.random() - 0.5) * 1.6,
+      0.7 + Math.random() * 1.25,
+      -dirZ * (1.2 + Math.random() * 2.2) + car.vz * 0.10 + (Math.random() - 0.5) * 1.6,
+      0.75 + Math.random() * 0.65, 0.85 + Math.random() * 0.65, 3.4 + Math.random() * 2.2,
+      g, g + 0.015, g + 0.04, 0.24 + 0.36 * intensity, -0.10, 1.35);
+  }
+}
+function emitGravelKick(x, y, z, dirX, dirZ, speed, count) {
+  for (let i = 0; i < count; i++) {
+    const c = 0.48 + Math.random() * 0.14;
+    spawnFx(fxSmoke,
+      x + (Math.random() - 0.5) * 0.55, y + 0.04, z + (Math.random() - 0.5) * 0.55,
+      dirX * (1.2 + Math.random() * 4.2) + (Math.random() - 0.5) * 1.8,
+      1.8 + Math.random() * 3.4,
+      dirZ * (1.2 + Math.random() * 4.2) + (Math.random() - 0.5) * 1.8,
+      0.55 + Math.random() * 0.50, 0.20 + Math.random() * 0.20, 0.85 + Math.random() * 0.75,
+      c + 0.10, c + 0.02, c - 0.10, 0.58 + Math.random() * 0.28, 16.0, 0.35);
+  }
+}
+function emitExhaustBurst(yaw, strength) {
+  const sinY = Math.sin(yaw), cosY = Math.cos(yaw);
+  for (let i = 0; i < 7; i++) {
+    const back = 2.12 + Math.random() * 0.28;
+    const x = car.x - sinY * back + (Math.random() - 0.5) * 0.22;
+    const z = car.z - cosY * back + (Math.random() - 0.5) * 0.22;
+    const y = (car.y || 0) + 0.34 + (Math.random() - 0.5) * 0.12;
+    spawnFx(fxGlow, x, y, z,
+      -sinY * (2.0 + Math.random() * 3.6) + car.vx * 0.28,
+      0.25 + Math.random() * 0.85,
+      -cosY * (2.0 + Math.random() * 3.6) + car.vz * 0.28,
+      0.16 + Math.random() * 0.16, 0.55 + Math.random() * 0.30, 1.7 + Math.random() * 0.9,
+      1.0, 0.42 + Math.random() * 0.22, 0.07, 0.75 * strength, -0.25, 2.2);
+  }
+}
+
+let tireSmokeAcc = 0, gravelAcc = 0;
+function updateDrivingParticles(dt) {
+  const active = !isMenuOpen && !isRaceFinished && !isPitFreezing && raceStartState === 'none' && !((car.airY || 0) > 0.05);
+  const speed = Math.hypot(car.vx, car.vz);
+  const sinY = Math.sin(car.yaw), cosY = Math.cos(car.yaw);
+  const dirX = speed > 0.5 ? car.vx / speed : sinY;
+  const dirZ = speed > 0.5 ? car.vz / speed : cosY;
+  const sliding = active ? (car._tireSmokeIntensity || 0) : 0;
+  if (sliding > 0.05) {
+    tireSmokeAcc = Math.min(3, tireSmokeAcc + dt * (7 + 28 * sliding));
+    while (tireSmokeAcc >= 1) {
+      tireSmokeAcc -= 1;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const wx = car.x + cosY * 0.95 * side + sinY * (-1.4);
+      const wz = car.z - sinY * 0.95 * side + cosY * (-1.4);
+      emitTireSmoke(wx, (car.y || 0) + 0.16, wz, dirX, dirZ, sliding, 1);
+    }
+  } else {
+    tireSmokeAcc = 0;
+  }
+  const offTarmac = active && car.surfaceGrip !== undefined && car.surfaceGrip < 0.99;
+  if (offTarmac && speed > 5) {
+    gravelAcc = Math.min(4, gravelAcc + dt * (speed * 0.55));
+    while (gravelAcc >= 1) {
+      gravelAcc -= 1;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const wx = car.x + cosY * 0.95 * side + sinY * (-1.4);
+      const wz = car.z - sinY * 0.95 * side + cosY * (-1.4);
+      emitGravelKick(wx, (car.y || 0) + 0.08, wz, -dirX, -dirZ, speed, 1);
+    }
+  } else {
+    gravelAcc = 0;
+  }
+}
+function updateExhaustFX() {
+  car._exhaustCooldown = Math.max(0, (car._exhaustCooldown || 0) - 0.016);
+  if (car._lastExhaustGear === undefined) { car._lastExhaustGear = car.gear; return; }
+  const g = car.gear || 0, last = car._lastExhaustGear;
+  const active = !isMenuOpen && !isRaceFinished && raceStartState === 'none' && car.engineAlive !== false;
+  if (active && g !== last && car._exhaustCooldown <= 0) {
+    if (g > last && car.throttle > 0.5) {
+      emitExhaustBurst(car.yaw, 1.0);
+      car._exhaustCooldown = 0.12;
+    } else if (g < last && car.throttle < 0.35 && (car.rpm || 0) > 5200) {
+      emitExhaustBurst(car.yaw, 0.75);
+      car._exhaustCooldown = 0.16;
+    }
+  } else if (active && car.throttle < 0.12 && (car._prevThrottleFX || 0) >= 0.7 && (car.rpm || 0) > 6800 && car._exhaustCooldown <= 0) {
+    emitExhaustBurst(car.yaw, 0.9);
+    car._exhaustCooldown = 0.22;
+  }
+  car._lastExhaustGear = g;
+  car._prevThrottleFX = car.throttle;
+}
+
 // --- TYRE SKID MARKS (instanced dark streaks on tarmac) ---
 const SKID_MAX = 360;
 const skidGeo = new THREE.PlaneGeometry(1, 1);
@@ -2519,6 +3347,7 @@ scene.add(skidMesh);
 // Lay a pair of streaks when the rear tyres slide or spin on tarmac.
 function updateSkidMarks(dt) {
   if (isMenuOpen || isRaceFinished || isPitFreezing || raceStartState === 'grid') {
+    car._tireSmokeIntensity = 0;
     skidLastRear[0] = null; skidLastRear[1] = null;
     return;
   }
@@ -2531,9 +3360,11 @@ function updateSkidMarks(dt) {
   const spin = car.wheelSpin || 0;
   const intensity = Math.min(1, Math.max((slipR - 0.10) * 4.0, spin * 2.2));
   if (!onTarmac || speed < 3 || intensity <= 0.02) {
+    car._tireSmokeIntensity = 0;
     skidLastRear[0] = null; skidLastRear[1] = null;
     return;
   }
+  car._tireSmokeIntensity = intensity;
   // The streak follows the tyre travel, so a drift leaves curved marks.
   const dirX = speed > 0.5 ? car.vx / speed : sinY;
   const dirZ = speed > 0.5 ? car.vz / speed : cosY;
@@ -2573,7 +3404,7 @@ function ensureGhostVisual() {
   if (ghostVisual) return ghostVisual;
   ghostVisual = createGT3CarModel(0x38bdf8);
   ghostVisual.root.traverse((o) => {
-    if (o.isMesh) { o.material = ghostMat; o.castShadow = false; o.receiveShadow = false; }
+    if (o.isMesh && !o.userData.fxDecal) { o.material = ghostMat; o.castShadow = false; o.receiveShadow = false; }
   });
   ghostVisual.root.visible = false;
   return ghostVisual;
@@ -5027,6 +5858,7 @@ function stepPlayerPhysics(dt) {
 
       if (normalImpactKmh > 36) {
         playCrashSound(Math.min(1.0, normalImpactKmh / 90));
+        spawnFloorSparks(car.x, nearest.sample.pt.y, car.z, car.yaw, car.vx, car.vz, Math.min(14, Math.round(4 + normalImpactKmh / 9)));
 
         const flashEl = document.getElementById('crashOverlay');
         if (flashEl) {
@@ -5287,6 +6119,8 @@ function updateVisualsAndHUD(dt) {
 
   updateSkidMarks(dt);
   updateGhostCar();
+  updateDrivingParticles(dt);
+  updateExhaustFX();
 
   const forward = new THREE.Vector3(Math.sin(car.yaw), 0, Math.cos(car.yaw));
   const speedN = THREE.MathUtils.clamp(Math.hypot(car.vx, car.vz) / 82, 0, 1);
@@ -6520,6 +7354,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  resizePostFX();
 });
 
 // Start Simulation & Detect Hardware Tier
@@ -6606,10 +7441,18 @@ function animate(now) {
   updateStartReaction();
   updateSmokePuffs(dt);
   updateSparkParticles(dt);
+  updateFxPools(dt);
   if (mpMode) { broadcastMpState(); updateRemoteCars(dt); }
   updateVisualsAndHUD(dt);
   updateSunShadowFollow();
-  renderer.render(scene, camera);
+
+  // Motion blur follows real speed and eases in and out, so it ramps up smoothly.
+  const speedForBlur = THREE.MathUtils.clamp(Math.hypot(car.vx, car.vz) / 82, 0, 1);
+  const blurTarget = (!isMenuOpen && !isRaceFinished && raceStartState === 'none' && !isPitFreezing)
+    ? Math.min(1, Math.pow(speedForBlur, 1.6) + (car.drsActive ? 0.12 : 0))
+    : 0;
+  postFX.blur = THREE.MathUtils.lerp(postFX.blur, blurTarget, 1 - Math.exp(-6 * dt));
+  renderFrame();
 }
 
 // ---------------------------------------------------------------------------
