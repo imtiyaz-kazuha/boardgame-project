@@ -6,7 +6,7 @@
   <title>Imti Corsa GT: Pro Simulator | Imtiboard</title>
   <link rel="stylesheet" href="../shared/common.css" />
   <link rel="stylesheet" href="../shared/mobile.css">
-  <link rel="stylesheet" href="racing.css" />
+  <link rel="stylesheet" href="racing.css?v=9.50" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
@@ -53,7 +53,9 @@
               <option value="silverstone">Silverstone GP — experimental</option>
               <option value="suzuka">Suzuka Circuit — experimental</option>
               <option value="nurburgring">Nürburgring GP — experimental</option>
+              <option value="interlagos">Interlagos — experimental</option>
             </select>
+            <p id="trackRecordNote" class="field-note">No lap record yet.</p>
           </div>
 
           <div class="field-row">
@@ -77,7 +79,7 @@
             </div>
           </div>
 
-          <p class="field-note">Hotlap: no AI and no lap limit. The lap clock starts at the line.</p>
+          <p class="field-note">Hotlap: no AI and no lap limit. The lap clock starts at the line, and your best lap or the track record runs as a ghost car.</p>
 
           <div class="field">
             <label for="menuAiSkill"><span><span class="num">04</span>AI Pace</span></label>
@@ -143,6 +145,20 @@
             </div>
           </div>
 
+          <div class="field">
+            <label for="menuCarColor"><span><span class="num">10</span>Car Paint</span></label>
+            <select id="menuCarColor" class="sim-select accent">
+              <option value="crimson" selected>Crimson red</option>
+              <option value="sunset">Sunset orange</option>
+              <option value="amber">Championship gold</option>
+              <option value="lime">Acid lime</option>
+              <option value="azure">Azure blue</option>
+              <option value="violet">Ultraviolet</option>
+              <option value="pearl">Pearl white</option>
+              <option value="graphite">Satin graphite</option>
+            </select>
+          </div>
+
           <div class="guide">
             <div class="guide-title">Controls</div>
             <div class="guide-grid">
@@ -153,7 +169,7 @@
               <div><kbd>C</kbd><kbd>R</kbd> Cam / Reset car</div>
               <div><kbd>L</kbd> Racing line</div>
               <div><kbd>Esc</kbd> Pause and settings · <kbd>Tab</kbd> Garage</div>
-              <div><kbd>Wheel</kbd> Steer, pedals · A DRS · B ERS · Y Cam</div>
+              <div><kbd>Wheel</kbd>/<kbd>Pad</kbd> Steer, pedals · A DRS · B ERS · Y Cam · X Reset</div>
             </div>
           </div>
         </div>
@@ -165,6 +181,7 @@
         </div>
         <div class="foot-actions">
           <button id="resumeRaceBtn" class="btn-resume hidden">Resume</button>
+          <button id="restartSessionBtn" class="btn-ghost hidden">↺ Restart Event</button>
           <button id="mpLobbyBtn" class="btn-ghost">MULTIPLAYER</button>
           <button id="startRaceBtn" class="btn-start">Start Event →</button>
         </div>
@@ -244,7 +261,17 @@
           <span>Fastest lap</span>
           <span id="finishBestLap">01:12.430</span>
         </div>
+        <div class="stat-row">
+          <span>Top speed</span>
+          <span id="finishTopSpeed">0 km/h</span>
+        </div>
+        <div class="stat-row">
+          <span>Track record</span>
+          <span id="finishTrackRecord">--:--.---</span>
+        </div>
       </div>
+
+      <div id="finishClassification" class="finish-classification"></div>
 
       <div class="modal-actions">
         <button id="finishRestartBtn" class="btn-primary">↺ Race Again</button>
@@ -287,6 +314,20 @@
     <div id="startLightsText" class="start-lights-text">GET READY</div>
   </div>
 
+  <!-- Lap Toast Banner -->
+  <div id="lapToast" class="lap-toast" aria-live="polite">
+    <span id="lapToastKicker">LAP COMPLETE</span>
+    <span id="lapToastTime">--:--.---</span>
+    <span id="lapToastSectors"></span>
+    <span id="lapToastDelta"></span>
+  </div>
+
+  <!-- Speed vignette -->
+  <div id="speedVignette" class="speed-vignette"></div>
+
+  <!-- Wrong-way warning -->
+  <div id="wrongWayBanner" class="wrong-way hidden">↺ WRONG WAY</div>
+
   <!-- Top HUD Bar -->
   <header class="hud-top">
     <div class="hud-glass hud-main">
@@ -305,6 +346,7 @@
         <div>Time <span id="currentLapTime">00:00.000</span></div>
         <div>Last <span id="lastLapTime">--:--.---</span></div>
         <div>Best <span id="bestLapTime" class="best">--:--.---</span></div>
+        <div>Delta <span id="lapDelta" class="delta">--.---</span></div>
       </div>
     </div>
 
@@ -387,7 +429,7 @@
 
   <!-- Bottom-Right Cluster: Dash, DRS, ERS -->
   <section id="bottomCluster" class="hud-glass">
-    <div class="rpm-strip"><div id="rpmBar" class="h-full rounded-full"></div></div>
+    <div id="rpmStrip" class="rpm-strip"><div id="rpmBar" class="h-full rounded-full"></div></div>
 
     <div class="cluster-main">
       <div class="speed-block">
@@ -497,6 +539,10 @@
         <label><span>Anti-roll stiffness</span><span id="valSusp">100 kN/m</span></label>
         <input id="setupSusp" type="range" min="60" max="160" step="10" value="100" />
       </div>
+      <div class="slider-row">
+        <label><span>Brake balance</span><span id="valBrakeBias">61% front</span></label>
+        <input id="setupBrakeBias" type="range" min="49" max="74" step="3" value="61" />
+      </div>
       <div class="gfx-block">
         <label style="display:flex;justify-content:space-between;margin-bottom:6px;color:#cfd5e0;font-size:11px">
           <span>Renderer quality</span>
@@ -510,12 +556,12 @@
         </div>
       </div>
       <div class="wheel-block">
-        <span id="wheelStatus" class="wheel-status">Wheel: not connected</span>
+        <span id="wheelStatus" class="wheel-status">Controller: not connected</span>
         <button id="wheelRecalBtn" class="gfx-pick-btn" type="button">Relearn pedals</button>
       </div>
     </div>
   </div>
 
-  <script src="game.js?v=9.25"></script>
+  <script src="game.js?v=9.50"></script>
 </body>
 </html>

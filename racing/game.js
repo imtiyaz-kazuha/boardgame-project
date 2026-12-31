@@ -127,6 +127,23 @@ const CIRCUITS = {
       new THREE.Vector3(95, 14, -335),  new THREE.Vector3(185, 17, -435),
       new THREE.Vector3(90, 15, -490),  new THREE.Vector3(-10, 14, -445)
     ]
+  },
+  interlagos: {
+    name: "Interlagos",
+    sub: "Lakeside Loop • Brazilian Parkland Sunset",
+    theme: "interlagos",
+    drsZones: [{ start: 0.99, end: 0.17 }, { start: 0.50, end: 0.62 }],
+    points: [
+      new THREE.Vector3(0, 0, -420),     new THREE.Vector3(0, 2, 120),
+      new THREE.Vector3(15, 4, 340),     new THREE.Vector3(95, 8, 430),
+      new THREE.Vector3(185, 11, 395),   new THREE.Vector3(225, 13, 300),
+      new THREE.Vector3(305, 11, 265),   new THREE.Vector3(395, 8, 315),
+      new THREE.Vector3(505, 6, 255),    new THREE.Vector3(560, 7, 135),
+      new THREE.Vector3(545, 9, -10),    new THREE.Vector3(470, 10, -75),
+      new THREE.Vector3(430, 11, -175),  new THREE.Vector3(495, 9, -285),
+      new THREE.Vector3(440, 7, -400),   new THREE.Vector3(320, 4, -475),
+      new THREE.Vector3(190, 2, -455),   new THREE.Vector3(75, 0, -470)
+    ]
   }
 };
 
@@ -433,6 +450,12 @@ function updateCircuitAtmosphere(theme) {
     groundColor = 0x2a5c34;
     hemiSky = 0xe0f2fe; hemiGround = 0x1e293b;
     sunColor = 0xffffff; sunIntensity = 1.3;
+  } else if (theme === 'interlagos') {
+    topSky = '#101b33'; midSky = '#2b3f66'; lowSky = '#7a4a33'; horizSky = '#f97316';
+    fogColor = 0x33201c; fogDensity = 0.0006;
+    groundColor = 0x3f5a22;
+    hemiSky = 0xfde68a; hemiGround = 0x3b1d0a;
+    sunColor = 0xffd9a0; sunIntensity = 1.2;
   }
 
   scene.fog.color.setHex(fogColor);
@@ -589,7 +612,8 @@ const THEME_LOOK = {
   spa:         { skyTint: 0xd4e0ee, cloudTint: 0xdde7f2 },
   silverstone: { skyTint: 0xf1f7ff, cloudTint: 0xffffff },
   suzuka:      { skyTint: 0xfff1e0, cloudTint: 0xffedd8 },
-  nurburgring: { skyTint: 0xd6dee8, cloudTint: 0xe0e7ee }
+  nurburgring: { skyTint: 0xd6dee8, cloudTint: 0xe0e7ee },
+  interlagos:  { skyTint: 0xffd7b0, cloudTint: 0xffcfa0 }
 };
 
 // Shadow map: enabled on medium and ultra, with a small frustum that follows the car.
@@ -954,7 +978,7 @@ function buildTrackTrees(themeKey) {
   const placements = [];
   const isCity = themeKey === 'solaris' || themeKey === 'suzuka';
   const coniferChance = themeKey === 'monza' ? 0.12 : (themeKey === 'spa' || themeKey === 'nurburgring' || themeKey === 'silverstone') ? 0.68 : 0.3;
-  const leafColor = themeKey === 'monza' ? 0xb85a1e : themeKey === 'suzuka' ? 0x34763f : themeKey === 'spa' ? 0x27542f : themeKey === 'nurburgring' ? 0x244d2e : themeKey === 'silverstone' ? 0x326c36 : 0x2f6e3c;
+  const leafColor = themeKey === 'monza' ? 0xb85a1e : themeKey === 'suzuka' ? 0x34763f : themeKey === 'spa' ? 0x27542f : themeKey === 'nurburgring' ? 0x244d2e : themeKey === 'silverstone' ? 0x326c36 : themeKey === 'interlagos' ? 0x3d7a34 : 0x2f6e3c;
 
   const pushTree = (px, pz, scaleMin, scaleSpan) => {
     placements.push({
@@ -1479,6 +1503,7 @@ function loadCircuit(circuitKey) {
   currentCircuitKey = circuitKey;
   const spec = CIRCUITS[circuitKey];
   document.getElementById('minimapTitle').textContent = spec.name;
+  updateTrackRecordNote(circuitKey);
 
   while (circuitGroup.children.length > 0) {
     circuitGroup.remove(circuitGroup.children[0]);
@@ -1515,6 +1540,8 @@ function loadCircuit(circuitKey) {
   }
 
   totalTrackLength = trackCurve.getLength();
+  spec._lengthM = totalTrackLength;
+  updateTrackRecordNote(circuitKey);
   const metersPerSample = totalTrackLength / TRACK_SAMPLES;
 
   // Per-sample track width (variable on circuits with a width profile) and wall offset
@@ -2459,6 +2486,131 @@ function updateSparkParticles(dt) {
   }
 }
 
+// --- TYRE SKID MARKS (instanced dark streaks on tarmac) ---
+const SKID_MAX = 360;
+const skidGeo = new THREE.PlaneGeometry(1, 1);
+skidGeo.rotateX(-Math.PI / 2); // flat on the road, length along local Z
+const skidMat = new THREE.MeshBasicMaterial({
+  color: 0x050505, transparent: true, opacity: 0.40, depthWrite: false,
+  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+});
+const skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, SKID_MAX);
+skidMesh.frustumCulled = false;
+skidMesh.renderOrder = 1;
+const skidDummy = new THREE.Object3D();
+let skidCursor = 0;
+const skidLastRear = [null, null];
+const skidRearZ = -1.38, skidHalfTrack = 0.92;
+
+function clearSkidMarks() {
+  skidDummy.position.set(0, -100, 0);
+  skidDummy.rotation.set(0, 0, 0);
+  skidDummy.scale.set(0.0001, 0.0001, 0.0001);
+  skidDummy.updateMatrix();
+  for (let i = 0; i < SKID_MAX; i++) skidMesh.setMatrixAt(i, skidDummy.matrix);
+  skidMesh.instanceMatrix.needsUpdate = true;
+  skidCursor = 0;
+  skidLastRear[0] = null;
+  skidLastRear[1] = null;
+}
+clearSkidMarks();
+scene.add(skidMesh);
+
+// Lay a pair of streaks when the rear tyres slide or spin on tarmac.
+function updateSkidMarks(dt) {
+  if (isMenuOpen || isRaceFinished || isPitFreezing || raceStartState === 'grid') {
+    skidLastRear[0] = null; skidLastRear[1] = null;
+    return;
+  }
+  const speed = Math.hypot(car.vx, car.vz);
+  const onTarmac = (car.surfaceGrip === undefined || car.surfaceGrip > 0.98) && (car.airY || 0) < 0.05;
+  const sinY = Math.sin(car.yaw), cosY = Math.cos(car.yaw);
+  const vLong = car.vx * sinY + car.vz * cosY;
+  const vLat = car.vx * cosY - car.vz * sinY;
+  const slipR = Math.abs(Math.atan2(vLat - 1.41 * car.yawRate, Math.max(Math.abs(vLong), 2.5)));
+  const spin = car.wheelSpin || 0;
+  const intensity = Math.min(1, Math.max((slipR - 0.10) * 4.0, spin * 2.2));
+  if (!onTarmac || speed < 3 || intensity <= 0.02) {
+    skidLastRear[0] = null; skidLastRear[1] = null;
+    return;
+  }
+  // The streak follows the tyre travel, so a drift leaves curved marks.
+  const dirX = speed > 0.5 ? car.vx / speed : sinY;
+  const dirZ = speed > 0.5 ? car.vz / speed : cosY;
+  const roadY = (car.y || 0) + 0.035;
+  const width = 0.22 + 0.10 * intensity;
+  let wrote = false;
+  for (let side = 0; side < 2; side++) {
+    const sgn = side === 0 ? -1 : 1;
+    const wx = car.x + cosY * (skidHalfTrack * sgn) + sinY * skidRearZ;
+    const wz = car.z - sinY * (skidHalfTrack * sgn) + cosY * skidRearZ;
+    const prev = skidLastRear[side];
+    if (prev) {
+      const dx = wx - prev.x, dz = wz - prev.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.05 && dist < 12) {
+        skidDummy.position.set((wx + prev.x) * 0.5, roadY, (wz + prev.z) * 0.5);
+        skidDummy.rotation.set(0, Math.atan2(dx, dz), 0);
+        skidDummy.scale.set(width, 1, dist + 0.06);
+        skidDummy.updateMatrix();
+        skidMesh.setMatrixAt(skidCursor, skidDummy.matrix);
+        skidCursor = (skidCursor + 1) % SKID_MAX;
+        wrote = true;
+      }
+    }
+    skidLastRear[side] = { x: wx, z: wz };
+  }
+  if (wrote) skidMesh.instanceMatrix.needsUpdate = true;
+}
+
+// --- GHOST CAR (hotlap best lap) ---
+// The best lap of the hotlap session is saved as a path. It drives again as a translucent
+// ghost on the next laps, synced to the lap clock.
+let ghostVisual = null;
+const ghostMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.30, depthWrite: false });
+
+function ensureGhostVisual() {
+  if (ghostVisual) return ghostVisual;
+  ghostVisual = createGT3CarModel(0x38bdf8);
+  ghostVisual.root.traverse((o) => {
+    if (o.isMesh) { o.material = ghostMat; o.castShadow = false; o.receiveShadow = false; }
+  });
+  ghostVisual.root.visible = false;
+  return ghostVisual;
+}
+
+function updateGhostCar() {
+  const hide = () => { if (ghostVisual) ghostVisual.root.visible = false; };
+  const effTier = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
+  if (sessionType !== 'hotlap' || !car.bestTrace || !car.bestPath || effTier === 'low') { hide(); return; }
+  if (!car.crossedStart || raceStartState !== 'none' || isMenuOpen || isRaceFinished || isPitFreezing) { hide(); return; }
+  const t = performance.now() - car.lapStartTime;
+  const trace = car.bestTrace, path = car.bestPath;
+  let prevB = -1, nextB = -1;
+  for (let b = 0; b < LAP_TRACE_BUCKETS; b++) {
+    if (trace[b] === undefined) continue;
+    if (trace[b] <= t) prevB = b; else { nextB = b; break; }
+  }
+  if (prevB < 0 || !path[prevB]) { hide(); return; }
+  const g = ensureGhostVisual();
+  const p0 = path[prevB];
+  let x = p0.x, y = p0.y, z = p0.z, yaw = p0.yaw;
+  if (nextB >= 0 && path[nextB] && trace[nextB] > trace[prevB]) {
+    const f = THREE.MathUtils.clamp((t - trace[prevB]) / (trace[nextB] - trace[prevB]), 0, 1);
+    const p1 = path[nextB];
+    x = p0.x + (p1.x - p0.x) * f;
+    y = p0.y + (p1.y - p0.y) * f;
+    z = p0.z + (p1.z - p0.z) * f;
+    let dy = p1.yaw - p0.yaw;
+    while (dy > Math.PI) dy -= Math.PI * 2;
+    while (dy < -Math.PI) dy += Math.PI * 2;
+    yaw = p0.yaw + dy * f;
+  }
+  g.root.visible = true;
+  g.root.position.set(x, y + 0.02, z);
+  g.root.rotation.y = yaw;
+}
+
 // --- 5. AGGRESSIVE PRO LATE-BRAKING PHYSICS AI ---
 const AI_COLORS = [0x38bdf8, 0x10b981, 0xa855f7, 0xf97316, 0xeab308, 0xec4899, 0x6366f1];
 const AI_NAMES = ['L. Hamilton', 'M. Verstappen', 'F. Alonso', 'C. Leclerc', 'L. Norris', 'O. Piastri', 'G. Russell'];
@@ -2997,7 +3149,7 @@ const car = {
   drsAvailable: false, drsActive: false,
   drsGapSec: null, drsCarAhead: null,
   ersBattery: 100, ersActive: false, ersDeployRate: 20, ersHarvestRate: 35,
-  compound: 'soft', steerLockScale: 1.0, trailBrakeAssist: 0.85, wingLevel: 8, suspStiffness: 100,
+  compound: 'soft', steerLockScale: 1.0, trailBrakeAssist: 0.85, wingLevel: 8, suspStiffness: 100, brakeBias: 0.12,
   downforceN: 0, wheelSpinRot: 0, wheelSpin: 0, shiftTimer: 0, axPrev: 0, ayPrev: 0, lockupF: false, lockupR: false,
   damageHealth: 100,
   engineAlive: true,
@@ -3132,13 +3284,15 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
 // --- WHEEL / GAMEPAD INPUT (Gamepad API) ---
-// Works with sim wheels that show up as a standard gamepad (MOZA in PC / Xbox mode,
-// Logitech G29, Fanatec, Thrustmaster). Steer = axis 0, gas = axis 1, brake = axis 2.
-// The rest position of each pedal is learned, so pedals that idle at +1 or -1 both work.
+// Sim wheels (MOZA, Logitech G29, Fanatec, Thrustmaster): steer = axis 0, gas = axis 1,
+// brake = axis 2. The rest position of each pedal is learned, so pedals that idle at
+// +1 or -1 both work. Standard gamepads (Xbox, PlayStation): left stick steers,
+// RT = gas, LT = brake.
 const wheelState = {
   connected: false,
   index: -1,
   name: '',
+  isPad: false,
   steer: 0,
   throttle: 0,
   brake: 0,
@@ -3157,10 +3311,10 @@ function setWheelStatus() {
   if (!el) return;
   if (wheelState.connected) {
     const shortName = wheelState.name.length > 34 ? wheelState.name.slice(0, 34) + '…' : wheelState.name;
-    el.textContent = `Wheel: ${shortName}`;
+    el.textContent = `${wheelState.isPad ? 'Pad' : 'Wheel'}: ${shortName}`;
     el.classList.add('on');
   } else {
-    el.textContent = 'Wheel: not connected';
+    el.textContent = 'Controller: not connected';
     el.classList.remove('on');
   }
 }
@@ -3182,6 +3336,7 @@ function pollWheel() {
     if (wheelState.connected) {
       wheelState.connected = false;
       wheelState.index = -1;
+      wheelState.isPad = false;
       wheelState.steer = 0; wheelState.throttle = 0; wheelState.brake = 0; wheelState.handbrake = 0;
       wheelPrevButtons = [];
       setWheelStatus();
@@ -3193,16 +3348,25 @@ function pollWheel() {
     wheelState.connected = true;
     wheelState.index = pad.index;
     wheelState.name = pad.id || 'Gamepad';
+    wheelState.isPad = pad.mapping === 'standard' && (pad.axes || []).length >= 4 && (pad.buttons || []).length >= 8;
     wheelState.calibrated = false;
     wheelPrevButtons = [];
     setWheelStatus();
   }
 
   const ax = pad.axes || [];
+  const btns = pad.buttons || [];
   const useCombined = ax.length === 2; // no separate brake axis
+  // Standard gamepads (Xbox, PlayStation, etc.) put the triggers on buttons 6 and 7.
+  const stdPad = pad.mapping === 'standard' && ax.length >= 4 && btns.length >= 8;
+  wheelState.isPad = stdPad;
   const steerRaw = ax.length > 0 ? ax[0] : 0;
   let thrRaw = 0, brkRaw = 0;
-  if (useCombined) {
+  if (stdPad) {
+    const trig = (i) => { const b = btns[i]; return b ? ((b.value || 0) > 0 ? b.value : (b.pressed ? 1 : 0)) : 0; };
+    thrRaw = trig(7);
+    brkRaw = trig(6);
+  } else if (useCombined) {
     thrRaw = Math.max(0, ax[1] || 0);
     brkRaw = Math.max(0, -(ax[1] || 0));
   } else {
@@ -3211,10 +3375,9 @@ function pollWheel() {
   }
 
   if (!wheelState.calibrated) {
-    wheelState.rest = {
-      throttle: useCombined ? 0 : thrRaw,
-      brake: useCombined ? 0 : brkRaw
-    };
+    wheelState.rest = stdPad
+      ? { throttle: 0, brake: 0 }
+      : { throttle: useCombined ? 0 : thrRaw, brake: useCombined ? 0 : brkRaw };
     wheelState.calibrated = true;
   }
 
@@ -3233,16 +3396,16 @@ function pollWheel() {
   if (wheelState.throttle < 0.03) wheelState.throttle = 0;
   if (wheelState.brake < 0.03) wheelState.brake = 0;
 
-  // Buttons: A = DRS, B = ERS, Y = camera.
-  const btns = pad.buttons || [];
+  // Buttons: A = DRS, B = ERS, Y = camera, X = reset car to the track.
   const pressed = (i) => !!(btns[i] && (btns[i].pressed || btns[i].value > 0.5));
   const justPressed = (i) => pressed(i) && !wheelPrevButtons[i];
   if (!isMenuOpen && !isRaceFinished) {
     if (justPressed(0) && car.drsAvailable && car.brake < 0.05) car.drsActive = !car.drsActive;
     if (justPressed(1) && car.ersBattery > 2) car.ersActive = !car.ersActive;
     if (justPressed(3)) cycleCamera();
+    if (justPressed(2)) resetCarToTrack();
   }
-  wheelPrevButtons = btns.map((b) => !!(b && (b.pressed || b.value > 0.5)));
+  wheelPrevButtons = btns.map((b) => !!(b && (b.pressed || (b.value || 0) > 0.5)));
 }
 
 const wheelRecalBtn = document.getElementById('wheelRecalBtn');
@@ -3255,6 +3418,7 @@ let audioCtx = null, audioEnabled = false;
 let audioMaster = null, audioNoiseBuffer = null;
 let engineNodes = null, tireNodes = null, windNodes = null, roadNodes = null, sandNodes = null, ersNodes = null;
 let audioLastGear = 0;
+let audioLimiterCooldown = 0, audioOverrunTimer = 0, audioOverrunCooldown = 0, audioPrevThrottle = 0;
 
 function setAudioButton() {
   const btn = document.getElementById('audioBtn');
@@ -3490,6 +3654,35 @@ function playShiftPop() {
   playThump(180, 90, 0.05, 0.10, 'square');
 }
 
+// Exhaust crackle on overrun: a short burst of pops after lifting off at high revs.
+function playOverrunPop() {
+  if (!audioCtx || !audioEnabled) return;
+  const k = 0.6 + Math.random() * 0.4;
+  playThump(95 * k, 38, 0.09, 0.16, 'square');
+  playNoiseBurst(0.075, 'bandpass', 360 + Math.random() * 420, 0.9, 0.22 * k);
+  if (Math.random() < 0.35) playNoiseBurst(0.045, 'highpass', 2200, 0.7, 0.10);
+}
+
+// Short rev-match blip when the gearbox drops a gear.
+function playDownshiftBlip() {
+  if (!audioCtx || !audioEnabled) return;
+  try {
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(150, now);
+    osc.frequency.exponentialRampToValueAtTime(230, now + 0.06);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.09, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    osc.connect(g);
+    g.connect(audioMaster);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  } catch (e) {}
+}
+
 function playEngineStallSound() {
   if (!audioCtx || !audioEnabled) return;
   try {
@@ -3587,10 +3780,34 @@ function updateAudio(dt) {
       sandNodes.filter.frequency.setTargetAtTime(320 + speedN * 380, now, 0.08);
     }
 
-    // Gear-change pop.
+    // Gear-change pop on upshift, rev-match blip on downshift.
     if (active && alive && car.gear !== audioLastGear) {
       if (audioLastGear > 0 && car.gear > audioLastGear && speedMs > 6) playShiftPop();
+      else if (audioLastGear > 0 && car.gear < audioLastGear && speedMs > 8) playDownshiftBlip();
       audioLastGear = car.gear;
+    }
+
+    // Rev limiter: fast crackle while the engine sits on the redline.
+    audioLimiterCooldown = Math.max(0, audioLimiterCooldown - dt);
+    if (active && alive && car.throttle > 0.3 && car.rpm >= (car.redlineRpm || 8600) - 70) {
+      if (audioLimiterCooldown <= 0) {
+        playNoiseBurst(0.035, 'bandpass', 880, 1.0, 0.07);
+        playThump(120, 70, 0.03, 0.05, 'square');
+        audioLimiterCooldown = 0.07;
+      }
+    }
+
+    // Overrun crackle: pops from the exhaust for a moment after lifting off at high revs.
+    if (active && alive) {
+      const lifted = audioPrevThrottle > 0.35 && throttle < 0.08;
+      if (lifted && rpm > 5200 && speedMs > 22) audioOverrunTimer = 0.7 + Math.random() * 0.4;
+    }
+    audioPrevThrottle = throttle;
+    audioOverrunTimer = Math.max(0, audioOverrunTimer - dt);
+    audioOverrunCooldown = Math.max(0, audioOverrunCooldown - dt);
+    if (active && alive && audioOverrunTimer > 0 && audioOverrunCooldown <= 0) {
+      playOverrunPop();
+      audioOverrunCooldown = 0.06 + Math.random() * 0.12;
     }
   } catch (e) {}
 }
@@ -3784,6 +4001,9 @@ function startChampionshipRaceFromQuali() {
   car.crossedStart = false;
   car.lastTrackIdx = slot.idx;
   car.progressT = s.t;
+  car.topSpeedKmh = 0;
+  car.bestTrace = null; car.bestPath = null;
+  resetLapTiming();
   repairAndResetDamage();
 
   spawnAiGrid(aiCars.length, qualiResults);
@@ -3848,12 +4068,85 @@ function triggerChequeredFlag() {
   }
   bestEl.textContent = bestLapFormatted;
 
+  const topSpeedEl = document.getElementById('finishTopSpeed');
+  if (topSpeedEl) topSpeedEl.textContent = `${car.topSpeedKmh || 0} km/h`;
+  const recEl = document.getElementById('finishTrackRecord');
+  if (recEl) {
+    const rec = getLapRecord(currentCircuitKey);
+    recEl.textContent = rec ? formatLapTime(rec.ms) : '--:--.---';
+  }
+  // Flag the fastest lap of the race when the player holds it.
+  const fastestAiBest = aiCars.reduce((m, ai) => Math.min(m, ai.bestLapMs || Infinity), Infinity);
+  if (car.bestLapMs && car.bestLapMs <= fastestAiBest) sub.textContent += ' · FASTEST LAP';
+
+  // Full final classification: every car in finishing order with the gap to the winner.
+  const classEl = document.getElementById('finishClassification');
+  if (classEl) {
+    const racers = [
+      { isPlayer: true, name: 'YOU', score: car.laps + raceProgressT(car), color: '#f59e0b' },
+      ...aiCars.map(ai => ({
+        name: ai.name,
+        score: ai.laps + raceProgressT(ai),
+        color: '#' + ((ai.visual && ai.visual.paintMat) ? ai.visual.paintMat.color.getHexString() : '38bdf8')
+      }))
+    ];
+    racers.sort((a, b) => b.score - a.score);
+    const winScore = racers[0].score;
+    classEl.innerHTML = racers.map((r, i) => {
+      const gapM = (winScore - r.score) * totalTrackLength;
+      const gapStr = i === 0 ? 'WINNER' : `+${Math.max(0.1, gapM / 52).toFixed(2)}s`;
+      return `<div class="finish-row${r.isPlayer ? ' player' : ''}" style="--team:${r.color}">`
+        + `<span class="fr-pos">${i + 1}</span>`
+        + `<span class="fr-name"><i class="tr-dot" style="background:${r.color}"></i>${r.name}</span>`
+        + `<span class="fr-gap">${gapStr}</span></div>`;
+    }).join('');
+  }
+
   modal.classList.remove('hidden');
 
 }
 
 // --- SHARED VEHICLE PHYSICS (PLAYER + AI USE THE SAME MODEL) ---
 const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
+
+// Tyre temperature model (player car): tyres warm up from cornering, braking and wheelspin,
+// and cool down on the straights. Grip is best from 78°C to 112°C.
+const TYRE_START_TEMP = { soft: 80, medium: 78, hard: 76, drift: 64 };
+const TYRE_TARGET_TEMP = { soft: 88, medium: 92, hard: 96, drift: 82 };
+
+function resetTyreTemps() {
+  const start = TYRE_START_TEMP[car.compound] || 78;
+  car.tires.forEach((t, i) => { t.temp = start + (i >= 2 ? 2 : 0); t.slip = 0; });
+  car.tyreGripScale = 1.0;
+}
+
+function tyreGripFromTemp(temp) {
+  if (temp < 78) return 0.94 + 0.06 * THREE.MathUtils.clamp((temp - 50) / 28, 0, 1);
+  if (temp > 112) return Math.max(0.92, 1 - (temp - 112) * 0.0035);
+  return 1.0;
+}
+
+function updateTyreTemps(c, dyn, dt, speedMs) {
+  const base = TYRE_TARGET_TEMP[c.compound] || 90;
+  const speedN = THREE.MathUtils.clamp(speedMs / 50, 0, 1);
+  const frontHeat = Math.min(1.6, Math.abs(dyn.slipAngleF) * 3.8 + c.brake * 0.5 * speedN + (c.lockupF ? 0.4 : 0));
+  const rearHeat = Math.min(1.8, Math.abs(dyn.slipAngleR) * 3.8 + (c.wheelSpin || 0) * 2.2 + c.brake * 0.22 * speedN);
+  const frontTarget = base - 10 + frontHeat * 42;
+  const rearTarget = base - 8 + rearHeat * 42;
+  c.tires[0].temp += (frontTarget - c.tires[0].temp) * Math.min(1, dt * 0.10);
+  c.tires[1].temp += (frontTarget - c.tires[1].temp) * Math.min(1, dt * 0.10);
+  c.tires[2].temp += (rearTarget - c.tires[2].temp) * Math.min(1, dt * 0.085);
+  c.tires[3].temp += (rearTarget - c.tires[3].temp) * Math.min(1, dt * 0.085);
+  // Small side-to-side offset in a turn so the four corners read a little differently.
+  const latSign = Math.sign(c.steerAngle || 0);
+  if (latSign !== 0) {
+    const sideShift = latSign * 0.5 * dt;
+    c.tires[0].temp += sideShift; c.tires[1].temp -= sideShift;
+    c.tires[2].temp -= sideShift; c.tires[3].temp += sideShift;
+  }
+  const avg = (c.tires[0].temp + c.tires[1].temp + c.tires[2].temp + c.tires[3].temp) / 4;
+  c.tyreGripScale = tyreGripFromTemp(avg);
+}
 
 // Car parameters for the two-axle dynamics model.
 // Load moves with acceleration (brake dive, squat, roll), tyre grip falls as wheel load rises,
@@ -3890,7 +4183,7 @@ function engineTorqueAt(rpm) {
 
 // Peak grip force (N) each axle can make at speed v, with longitudinal accel ax (m/s^2,
 // positive forward) and lateral accel ay (m/s^2). compoundGrip and wingLevel select the setup.
-function carGripLimits(v, ax, ay, compoundGrip, wingLevel, drsActive) {
+function carGripLimits(v, ax, ay, compoundGrip, wingLevel, drsActive, antiRoll) {
   const P = CAR_PHYS;
   const m = 1250, g = P.g;
   const L = 2.75, cgF = 1.34, cgR = 1.41, h = P.cgHeight, tw = 1.96;
@@ -3899,7 +4192,9 @@ function carGripLimits(v, ax, ay, compoundGrip, wingLevel, drsActive) {
   const dLong = m * ax * h / L;               // forward accel moves load to the rear
   const FzF = Math.max(0.1 * m * g, m * g * cgR / L - dLong + downforceN * P.aeroFront);
   const FzR = Math.max(0.1 * m * g, m * g * cgF / L + dLong + downforceN * (1 - P.aeroFront));
-  const dLat = Math.abs(m * ay * h / tw);
+  // Stiffer anti-roll bars keep the body flatter, so the outside tyre takes less extra load.
+  const rollScale = THREE.MathUtils.clamp(100 / (antiRoll || 100), 0.62, 1.65);
+  const dLat = Math.abs(m * ay * h / tw) * rollScale;
   const grip = compoundGrip === undefined ? 1.0 : compoundGrip;
   const capOf = (Fz, nominal, dLatShare) => {
     const half = Fz * 0.5;
@@ -4083,7 +4378,7 @@ function stepCarDynamics(c, dt) {
   }
 
   // ---------- Axle loads and peak grip ----------
-  const caps = carGripLimits(speedMs, c.axPrev || 0, c.ayPrev || 0, COMPOUND_GRIP[c.compound] || 1.0, c.wingLevel, c.drsActive);
+  const caps = carGripLimits(speedMs, c.axPrev || 0, c.ayPrev || 0, (COMPOUND_GRIP[c.compound] || 1.0) * (c.tyreGripScale || 1.0), c.wingLevel, c.drsActive, c.suspStiffness);
   c.downforceN = caps.downforceN;
   const tyreMult = surfaceGrip * (airborne ? AIR_GRIP : 1.0);
   const capF = caps.capF * tyreMult;
@@ -4120,7 +4415,8 @@ function stepCarDynamics(c, dt) {
 
   // ---------- Brakes: split between the axles by their grip, slightly front biased ----------
   const brakeDir = (!airborne && Math.abs(vLong) > 0.3) ? -Math.sign(vLong) : 0;
-  const shareF = THREE.MathUtils.clamp(capF / Math.max(1, capF + capR) + P.brakeFrontBias, 0.55, 0.88);
+  const brakeBias = (c.brakeBias !== undefined) ? c.brakeBias : P.brakeFrontBias;
+  const shareF = THREE.MathUtils.clamp(capF / Math.max(1, capF + capR) + brakeBias, 0.55, 0.88);
   const brakeReqF = c.brake * P.brakeMax * shareF * brakeDir;
   let brakeReqR = c.brake * P.brakeMax * (1 - shareF) * brakeDir;
   if (c.handbrake && !airborne) brakeReqR += capR * 0.75 * (brakeDir || -Math.sign(vLong || 1));
@@ -4268,6 +4564,7 @@ function stepPlayerPhysics(dt) {
   const dyn = stepCarDynamics(car, dt);
   const slipAngleF = dyn.slipAngleF;
   const slipAngleR = dyn.slipAngleR;
+  updateTyreTemps(car, dyn, dt, speedMs);
   car.y = THREE.MathUtils.lerp(car.y || 0, nearest.sample.pt.y, 1 - Math.exp(-18 * dt));
   const wasAirborne = (car.airY || 0) > 0.05;
   updateAirborne(car, dt);
@@ -4285,6 +4582,7 @@ function stepPlayerPhysics(dt) {
   const isOffTrack = Math.abs(latOff) > (halfWPlayer + KERB_WIDTH + 0.3);
   const inKerbBand = Math.abs(latOff) >= (halfWPlayer - 0.3) && Math.abs(latOff) <= (halfWPlayer + KERB_WIDTH + 0.25);
   const isOnActualKerb = inKerbBand && ((latOff < 0 && nearest.sample.hasKerbL) || (latOff > 0 && nearest.sample.hasKerbR));
+  car.onKerb = isOnActualKerb;
   const isCompressionDip = (nearest.sample.yCompression || 0) > 0.020 && speedMs > 44;
   const isHighSpeedBump = speedMs > 69 && (nearest.index % 43 < 2);
 
@@ -4364,13 +4662,54 @@ function stepPlayerPhysics(dt) {
 
   if (nearest.index > 500 && nearest.index < 620) car.passedHalfway = true;
   const playerCrossedLine = car.lastTrackIdx > 920 && nearest.index < 80;
+  const nowMs = performance.now();
+
+  // Sector splits: S1 at one third of the lap, S2 at two thirds.
+  if (car.crossedStart && !playerCrossedLine) {
+    if (!car.sector1Done && car.lastTrackIdx < SECTOR1_IDX && nearest.index >= SECTOR1_IDX) {
+      car.sector1Done = true;
+      car.sector1Ms = nowMs - car.lapStartTime;
+    } else if (car.sector1Done && !car.sector2Done && car.lastTrackIdx < SECTOR2_IDX && nearest.index >= SECTOR2_IDX) {
+      car.sector2Done = true;
+      car.sector2Ms = nowMs - car.lapStartTime;
+    }
+  }
+
   if (playerCrossedLine && car.passedHalfway) {
-    const lapTime = performance.now() - car.lapStartTime;
+    const lapTime = nowMs - car.lapStartTime;
+    const prevBestMs = car.bestLapMs;
     car.lastLapMs = lapTime;
-    if (!car.bestLapMs || lapTime < car.bestLapMs) car.bestLapMs = lapTime;
-    car.lapStartTime = performance.now();
+    const isSessionBest = !prevBestMs || lapTime < prevBestMs;
+    if (isSessionBest) car.bestLapMs = lapTime;
+    // Keep the new best lap as the reference for the live delta trace and the ghost car.
+    if (isSessionBest && car.lapTrace) {
+      car.bestTrace = car.lapTrace.slice();
+      if (car.lapPath) car.bestPath = car.lapPath.slice();
+    }
+    const splits = (typeof car.sector1Ms === 'number' && typeof car.sector2Ms === 'number' && lapTime > car.sector2Ms)
+      ? [car.sector1Ms, car.sector2Ms - car.sector1Ms, lapTime - car.sector2Ms]
+      : null;
+    const deltaToPrevBest = (typeof prevBestMs === 'number' && lapTime > 5000) ? lapTime - prevBestMs : null;
+    // A real lap takes more than 5 seconds. This blocks reset and teleport glitches.
+    if (lapTime > 5000) {
+      const record = saveLapRecord(currentCircuitKey, lapTime);
+      if (record.isNew) {
+        saveTrackGhost(currentCircuitKey, lapTime, car.lapTrace, car.lapPath);
+        showLapToast('NEW TRACK RECORD', lapTime, 'record', splits, deltaToPrevBest);
+        playBeep(1040, 0.12, 0.12, 'triangle');
+        setTimeout(() => playBeep(1320, 0.2, 0.12, 'triangle'), 120);
+        updateTrackRecordNote();
+      } else if (isSessionBest) {
+        showLapToast('PERSONAL BEST', lapTime, 'best', splits, deltaToPrevBest);
+        playBeep(880, 0.1, 0.09, 'triangle');
+      } else {
+        showLapToast('LAP COMPLETE', lapTime, 'plain', splits, deltaToPrevBest);
+      }
+    }
+    car.lapStartTime = nowMs;
     car.passedHalfway = false;
     car.laps += 1;
+    resetLapTiming();
 
     if (sessionType === 'hotlap') {
       // Hotlap: no lap limit and no finish. Show the lap number you are on.
@@ -4379,12 +4718,25 @@ function stepPlayerPhysics(dt) {
       triggerChequeredFlag();
     } else {
       document.getElementById('lapCountDisplay').textContent = `${car.laps} / ${targetRaceLaps}`;
+      if (car.laps === targetRaceLaps) {
+        setTimeout(() => showRaceNotice('FINAL LAP · PUSH NOW', 'record'), 3400);
+      }
     }
-  } else if (playerCrossedLine && (sessionPhase === 'quali' || sessionType === 'hotlap')) {
-    // Qualifying and hotlap: timed laps start at the line, not on the grid.
-    car.lapStartTime = performance.now();
+  } else if (playerCrossedLine) {
+    // Timed laps start at the line, not on the grid.
+    car.lapStartTime = nowMs;
   }
-  if (playerCrossedLine) car.crossedStart = true;
+  if (playerCrossedLine) {
+    if (!car.crossedStart) resetLapTiming();
+    car.crossedStart = true;
+  } else if (car.crossedStart && car.lapTrace) {
+    // Record the time at this point of the lap for the live delta.
+    const b = Math.min(LAP_TRACE_BUCKETS - 1, Math.floor((nearest.index / TRACK_SAMPLES) * LAP_TRACE_BUCKETS));
+    if (car.lapTrace[b] === undefined) {
+      car.lapTrace[b] = nowMs - car.lapStartTime;
+      if (car.lapPath) car.lapPath[b] = { x: car.x, y: car.y || 0, z: car.z, yaw: car.yaw };
+    }
+  }
   car.lastTrackIdx = nearest.index;
 
   const slipMagF = Math.min(1, Math.abs(slipAngleF) * 2.8 + (car.brake * 0.35));
@@ -4407,30 +4759,85 @@ function drawMinimap() {
   const scale = Math.min(92 / spanX, 76 / spanZ);
   const ox = (105 - spanX * scale) * 0.5;
   const oz = (88  - spanZ * scale) * 0.5;
+  const mapX = (wx) => ox + (wx - minX) * scale;
+  const mapZ = (wz) => oz + (wz - minZ) * scale;
 
-  mapCtx.strokeStyle = '#475569';
-  mapCtx.lineWidth = 2.2;
+  // Track: dark casing first, then the grey road line on top.
+  mapCtx.lineJoin = 'round';
+  mapCtx.lineCap = 'round';
   mapCtx.beginPath();
   for (let i = 0; i < TRACK_SAMPLES; i += 10) {
     const p = trackSamples[i].pt;
-    const mx = ox + (p.x - minX) * scale;
-    const my = oz + (p.z - minZ) * scale;
-    if (i === 0) mapCtx.moveTo(mx, my); else mapCtx.lineTo(mx, my);
+    if (i === 0) mapCtx.moveTo(mapX(p.x), mapZ(p.z));
+    else mapCtx.lineTo(mapX(p.x), mapZ(p.z));
   }
   mapCtx.closePath();
+  mapCtx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+  mapCtx.lineWidth = 4.4;
+  mapCtx.stroke();
+  mapCtx.strokeStyle = '#94a3b8';
+  mapCtx.lineWidth = 1.9;
   mapCtx.stroke();
 
-  mapCtx.fillStyle = '#38bdf8';
-  aiCars.forEach(ai => {
+  // DRS zones in green.
+  (CIRCUITS[currentCircuitKey].drsZones || []).forEach(z => {
+    const from = Math.floor(z.start * TRACK_SAMPLES);
+    const endIdx = Math.floor(z.end * TRACK_SAMPLES);
+    const to = endIdx > from ? endIdx : endIdx + TRACK_SAMPLES;
+    mapCtx.strokeStyle = '#22c55e';
+    mapCtx.lineWidth = 2.2;
     mapCtx.beginPath();
-    mapCtx.arc(ox + (ai.x - minX) * scale, oz + (ai.z - minZ) * scale, 2.5, 0, Math.PI * 2);
+    for (let i = from; i <= to; i += 8) {
+      const p = trackSamples[i % TRACK_SAMPLES].pt;
+      if (i === from) mapCtx.moveTo(mapX(p.x), mapZ(p.z));
+      else mapCtx.lineTo(mapX(p.x), mapZ(p.z));
+    }
+    mapCtx.stroke();
+  });
+
+  // Start / finish line across the track.
+  const s0 = trackSamples[0];
+  const sx = mapX(s0.pt.x), sy = mapZ(s0.pt.z);
+  const rl = Math.hypot(s0.right.x, s0.right.z) || 1;
+  mapCtx.strokeStyle = '#f8fafc';
+  mapCtx.lineWidth = 2;
+  mapCtx.beginPath();
+  mapCtx.moveTo(sx - (s0.right.x / rl) * 4, sy - (s0.right.z / rl) * 4);
+  mapCtx.lineTo(sx + (s0.right.x / rl) * 4, sy + (s0.right.z / rl) * 4);
+  mapCtx.stroke();
+
+  // AI cars: cyan dots with a dark rim so they read on any background.
+  aiCars.forEach(ai => {
+    const ax = mapX(ai.x), ay = mapZ(ai.z);
+    mapCtx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+    mapCtx.beginPath();
+    mapCtx.arc(ax, ay, 3.5, 0, Math.PI * 2);
+    mapCtx.fill();
+    mapCtx.fillStyle = '#38bdf8';
+    mapCtx.beginPath();
+    mapCtx.arc(ax, ay, 2.3, 0, Math.PI * 2);
     mapCtx.fill();
   });
 
+  // Player: amber arrow that turns with the car heading.
+  const px = mapX(car.x), py = mapZ(car.z);
+  const heading = Math.atan2(Math.cos(car.yaw), Math.sin(car.yaw));
+  mapCtx.save();
+  mapCtx.translate(px, py);
+  mapCtx.rotate(heading);
+  mapCtx.fillStyle = 'rgba(2, 6, 23, 0.9)';
+  mapCtx.beginPath();
+  mapCtx.arc(0, 0, 5.2, 0, Math.PI * 2);
+  mapCtx.fill();
   mapCtx.fillStyle = '#f59e0b';
   mapCtx.beginPath();
-  mapCtx.arc(ox + (car.x - minX) * scale, oz + (car.z - minZ) * scale, 3.5, 0, Math.PI * 2);
+  mapCtx.moveTo(5.4, 0);
+  mapCtx.lineTo(-3.4, -3.2);
+  mapCtx.lineTo(-1.4, 0);
+  mapCtx.lineTo(-3.4, 3.2);
+  mapCtx.closePath();
   mapCtx.fill();
+  mapCtx.restore();
 }
 
 function updateVisualsAndHUD(dt) {
@@ -4459,19 +4866,39 @@ function updateVisualsAndHUD(dt) {
     w.rollMesh.rotation.x = (w.spinSign || 1) * car.wheelSpinRot;
   });
 
+  updateSkidMarks(dt);
+  updateGhostCar();
+
   const forward = new THREE.Vector3(Math.sin(car.yaw), 0, Math.cos(car.yaw));
-  const targetFOV = car.drsActive ? 68 : 60;
-  camera.fov = THREE.MathUtils.lerp(camera.fov, targetFOV, dt * 6);
+  const speedN = THREE.MathUtils.clamp(Math.hypot(car.vx, car.vz) / 82, 0, 1);
+  // FOV opens up with speed and with DRS, so fast sections feel faster.
+  const baseFov = cameraMode === 0 ? 58 : (cameraMode === 1 ? 64 : 62);
+  const targetFOV = baseFov + speedN * (cameraMode === 0 ? 8 : 5) + (car.drsActive ? 5 : 0);
+  camera.fov = THREE.MathUtils.lerp(camera.fov, targetFOV, dt * 5);
   camera.updateProjectionMatrix();
+
+  // Light vibration: a little at high speed, more on kerbs, grass and gravel.
+  const nowSec = performance.now() * 0.001;
+  const rough = car.surfaceGrip < 0.99;
+  let shake = (speedN > 0.3 ? (speedN - 0.3) * 0.045 : 0);
+  if (rough) shake += Math.min(1, speedN * 2.2) * 0.07;
+  if (car.onKerb) shake += Math.min(1, speedN * 2.2) * 0.05;
+  const shakeX = Math.sin(nowSec * 37.1) * shake;
+  const shakeY = Math.sin(nowSec * 43.7) * shake * 0.7;
+  const shakeZ = Math.cos(nowSec * 31.3) * shake;
 
   const cy = (car.y || 0) + (car.airY || 0);
   if (cameraMode === 0) {
-    const targetCam = new THREE.Vector3(car.x, cy + 2.6, car.z).addScaledVector(forward, -6.5);
+    const targetCam = new THREE.Vector3(car.x + shakeX, cy + 2.6 + shakeY, car.z + shakeZ).addScaledVector(forward, -6.5);
     camera.position.lerp(targetCam, 1 - Math.exp(-12 * dt));
     camera.lookAt(new THREE.Vector3(car.x, cy + 0.9, car.z).addScaledVector(forward, 6.0));
-  } else {
-    camera.position.copy(new THREE.Vector3(car.x, cy + 1.15, car.z).addScaledVector(forward, 0.4));
+  } else if (cameraMode === 1) {
+    camera.position.copy(new THREE.Vector3(car.x + shakeX * 0.6, cy + 1.15 + shakeY * 0.6, car.z + shakeZ * 0.6).addScaledVector(forward, 0.4));
     camera.lookAt(new THREE.Vector3(car.x, cy + 0.95, car.z).addScaledVector(forward, 16.0));
+  } else {
+    // Hood camera: low view over the nose of the car.
+    camera.position.copy(new THREE.Vector3(car.x + shakeX * 0.8, cy + 0.95 + shakeY * 0.8, car.z + shakeZ * 0.8).addScaledVector(forward, 1.5));
+    camera.lookAt(new THREE.Vector3(car.x, cy + 0.85, car.z).addScaledVector(forward, 18.0));
   }
 
   const drsBadge = document.getElementById('drsBadge');
@@ -4539,10 +4966,30 @@ function updateVisualsAndHUD(dt) {
   }
 
   const speedKmh = Math.round(Math.hypot(car.vx, car.vz) * 3.6);
+  if (speedKmh > (car.topSpeedKmh || 0)) car.topSpeedKmh = speedKmh;
   document.getElementById('speedDisplay').textContent = speedKmh;
-  document.getElementById('gearDisplay').textContent = car.engineAlive ? car.gear : 'OFF';
+
+  // Wrong-way warning: the car moves against the track direction for a moment.
+  const wwEl = document.getElementById('wrongWayBanner');
+  if (wwEl) {
+    const wwSample = trackSamples[Math.min(TRACK_SAMPLES - 1, Math.max(0, car.lastTrackIdx || 0))];
+    const along = wwSample ? (car.vx * wwSample.tan.x + car.vz * wwSample.tan.z) : 0;
+    const against = !isMenuOpen && !isRaceFinished && raceStartState === 'none' && !isPitFreezing && Math.hypot(car.vx, car.vz) > 4 && along < -3;
+    car.wrongWayTimer = against ? (car.wrongWayTimer || 0) + dt : 0;
+    wwEl.classList.toggle('hidden', !(car.wrongWayTimer > 0.8));
+  }
+  const gearEl = document.getElementById('gearDisplay');
+  gearEl.textContent = car.engineAlive ? car.gear : 'OFF';
   document.getElementById('rpmText').textContent = car.engineAlive ? `${Math.round(car.rpm)} RPM` : 'ENGINE STALLED';
-  document.getElementById('rpmBar').style.width = car.engineAlive ? `${(car.rpm / car.redlineRpm) * 100}%` : '0%';
+  document.getElementById('rpmBar').style.width = car.engineAlive ? `${Math.min(100, (car.rpm / car.redlineRpm) * 100)}%` : '0%';
+  // Shift lights: amber glow near the redline, red flash on the limiter.
+  const rpmStrip = document.getElementById('rpmStrip');
+  if (rpmStrip) {
+    const onThrottle = car.engineAlive && car.throttle > 0.2;
+    rpmStrip.classList.toggle('near-red', onThrottle && car.rpm > car.redlineRpm - 900 && car.rpm < car.redlineRpm - 60);
+    rpmStrip.classList.toggle('limiter', onThrottle && car.rpm >= car.redlineRpm - 60);
+  }
+  gearEl.classList.toggle('redline', car.engineAlive && car.throttle > 0.2 && car.rpm > car.redlineRpm - 450);
 
   const damageFill = document.getElementById('damageHealthFill');
   const damageStatus = document.getElementById('carDamageStatus');
@@ -4593,6 +5040,32 @@ function updateVisualsAndHUD(dt) {
     if (el) el.textContent = `${String(bm).padStart(2, '0')}:${String(bs).padStart(2, '0')}.${String(bmil).padStart(3, '0')}`;
   }
 
+  // Live delta to this session's best lap, sampled from the best lap's trace.
+  // Speed vignette: the view narrows at high speed and with DRS open.
+  const vignetteEl = document.getElementById('speedVignette');
+  if (vignetteEl) {
+    const v = THREE.MathUtils.clamp((speedN - 0.5) / 0.5, 0, 1) * 0.85 + (car.drsActive ? 0.12 : 0);
+    vignetteEl.style.opacity = (isMenuOpen || isRaceFinished) ? '0' : Math.min(1, v).toFixed(2);
+  }
+
+  const deltaEl = document.getElementById('lapDelta');
+  if (deltaEl) {
+    let deltaMs = null;
+    if (car.bestTrace && car.crossedStart && car.lapTrace && !hotlapWaiting && curMs > 0) {
+      const b = Math.min(LAP_TRACE_BUCKETS - 1, Math.floor((car.progressT || 0) * LAP_TRACE_BUCKETS));
+      for (let k = b; k >= 0; k--) {
+        if (car.bestTrace[k] !== undefined) { deltaMs = curMs - car.bestTrace[k]; break; }
+      }
+    }
+    if (deltaMs === null) {
+      deltaEl.textContent = '--.---';
+      deltaEl.className = 'delta';
+    } else {
+      deltaEl.textContent = (deltaMs <= 0 ? '-' : '+') + Math.abs(deltaMs / 1000).toFixed(3);
+      deltaEl.className = 'delta ' + (deltaMs <= 0 ? 'green' : 'red');
+    }
+  }
+
   const pScore = car.laps + raceProgressT(car);
   let pos = 1;
   aiCars.forEach(ai => { if ((ai.laps + raceProgressT(ai)) > pScore) pos++; });
@@ -4602,10 +5075,27 @@ function updateVisualsAndHUD(dt) {
   updateLeaderboardTimingTower();
 
   const ids = ['fl', 'fr', 'rl', 'rr'];
+  let avgTyreTemp = 0;
   car.tires.forEach((t, i) => {
+    avgTyreTemp += t.temp / 4;
     const bar = document.getElementById(`${ids[i]}SlipBar`);
     if (bar) bar.style.height = `${Math.min(100, t.slip * 100)}%`;
+    const tempEl = document.getElementById(`${ids[i]}Temp`);
+    if (tempEl) {
+      const tempC = Math.round(t.temp);
+      tempEl.textContent = `${tempC}°C`;
+      tempEl.className = 'tyre-temp' + (tempC < 75 ? ' cold' : tempC > 112 ? ' hot' : '');
+    }
   });
+
+  // Telemetry notices: ERS empty and tyres running too hot.
+  const ersLowNow = car.ersBattery <= 0.5;
+  if (ersLowNow && !lastErsLowNotice && !isMenuOpen && !isRaceFinished) showRaceNotice('ERS EMPTY · HARVEST ON BRAKING', 'plain');
+  lastErsLowNotice = ersLowNow;
+  if (avgTyreTemp > 120 && !isMenuOpen && !isRaceFinished && performance.now() - lastTyreHotNoticeAt > 12000) {
+    lastTyreHotNoticeAt = performance.now();
+    showRaceNotice('TYRES HOT · EASE THE SLIDE', 'plain');
+  }
 
   if (gCtx) {
     gCtx.clearRect(0, 0, 80, 80);
@@ -4666,7 +5156,7 @@ function updateLeaderboardTimingTower() {
     
     if (sessionPhase === 'quali' || sessionType === 'hotlap') {
       if (idx === 0) {
-        gapDisplay = r.bestLapMs ? (formatLapTimeShort(r.bestLapMs)) : (sessionType === 'hotlap' ? 'NO TIME' : 'POLE');
+        gapDisplay = r.bestLapMs ? formatLapTime(r.bestLapMs) : (sessionType === 'hotlap' ? 'NO TIME' : 'POLE');
       } else {
         if (r.bestLapMs && leaderTime) {
           gapDisplay = `+${((r.bestLapMs - leaderTime) / 1000).toFixed(2)}s`;
@@ -4705,6 +5195,216 @@ function formatLapTimeShort(ms) {
   const s = Math.floor((ms % 60000) / 1000);
   const mil = Math.floor((ms % 1000) / 100);
   return `${m}:${String(s).padStart(2, '0')}.${mil}`;
+}
+
+function formatLapTime(ms) {
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const mil = Math.floor(ms % 1000);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(mil).padStart(3, '0')}`;
+}
+
+// --- CAR PAINT CHOICE ---
+const CAR_PAINTS = {
+  crimson: 0xe11d48, sunset: 0xf97316, amber: 0xf5b301, lime: 0x84cc16,
+  azure: 0x2563eb, violet: 0x7c3aed, pearl: 0xe2e8f0, graphite: 0x475569
+};
+
+function applyCarPaint(key) {
+  if (!playerVisual || !playerVisual.paintMat) return;
+  const hex = CAR_PAINTS[key] || CAR_PAINTS.crimson;
+  playerVisual.paintMat.color.setHex(hex);
+  playerVisual.paintMat.needsUpdate = true;
+}
+
+// --- REMEMBER MENU SETTINGS (saved in this browser) ---
+const SETTINGS_KEY = 'imtiCorsaGT.settings.v1';
+
+function saveMenuSettings() {
+  try {
+    const get = (id) => { const el = document.getElementById(id); return el ? el.value : undefined; };
+    const data = {
+      circuit: get('menuCircuitSelect'),
+      eventMode: get('menuEventMode'),
+      raceLaps: get('menuRaceLaps'),
+      aiSkill: get('menuAiSkill'),
+      aiCount: get('menuAiCount'),
+      compound: get('menuCompound'),
+      racingLine: get('menuRacingLine'),
+      damageMode: get('menuDamageMode'),
+      graphicsTier: get('menuGraphicsTier'),
+      carColor: get('menuCarColor')
+    };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
+  } catch (e) {}
+}
+
+function restoreMenuSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (!d || typeof d !== 'object') return;
+    const setSelect = (id, value) => {
+      const el = document.getElementById(id);
+      if (!el || value === undefined || value === null) return;
+      if (Array.from(el.options).some(o => o.value === String(value))) el.value = String(value);
+    };
+    setSelect('menuCircuitSelect', d.circuit);
+    setSelect('menuEventMode', d.eventMode);
+    setSelect('menuRaceLaps', d.raceLaps);
+    setSelect('menuAiSkill', d.aiSkill);
+    setSelect('menuAiCount', d.aiCount);
+    setSelect('menuCompound', d.compound);
+    setSelect('menuRacingLine', d.racingLine);
+    setSelect('menuDamageMode', d.damageMode);
+    setSelect('menuGraphicsTier', d.graphicsTier);
+    setSelect('menuCarColor', d.carColor);
+  } catch (e) {}
+}
+
+// --- SECTOR TIMING AND LIVE DELTA ---
+// The best lap of a session is saved as a trace: the time at each point around the lap.
+// The HUD compares the current lap against that trace for a live delta.
+const LAP_TRACE_BUCKETS = 250;
+const SECTOR1_IDX = Math.floor(TRACK_SAMPLES / 3);
+const SECTOR2_IDX = Math.floor((TRACK_SAMPLES * 2) / 3);
+
+// Clear the current lap trace and sector flags. The best trace is kept.
+function resetLapTiming() {
+  car.lapTrace = new Array(LAP_TRACE_BUCKETS);
+  car.lapPath = new Array(LAP_TRACE_BUCKETS);
+  car.sector1Done = false;
+  car.sector2Done = false;
+  car.sector1Ms = null;
+  car.sector2Ms = null;
+}
+
+// --- TRACK LAP RECORDS (saved in this browser per circuit) ---
+const LAP_RECORD_KEY = 'imtiCorsaGT.lapRecords.v1';
+const GHOST_KEY = 'imtiCorsaGT.ghost.v1';
+
+// Save the lap trace and path of a new track record, so its ghost can run from the
+// first lap of the next hotlap session on this circuit.
+function saveTrackGhost(circuitKey, ms, trace, path) {
+  if (!trace || !path) return;
+  try {
+    const raw = localStorage.getItem(GHOST_KEY);
+    const all = raw ? (JSON.parse(raw) || {}) : {};
+    all[circuitKey] = {
+      ms: Math.round(ms),
+      trace: trace.map(v => (typeof v === 'number' ? Math.round(v) : null)),
+      path: path.map(p => p ? [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(p.z * 100) / 100, Math.round(p.yaw * 1000) / 1000] : null)
+    };
+    localStorage.setItem(GHOST_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+
+function loadTrackGhost(circuitKey) {
+  try {
+    const raw = localStorage.getItem(GHOST_KEY);
+    const all = raw ? (JSON.parse(raw) || {}) : {};
+    const g = all[circuitKey];
+    if (!g || !Array.isArray(g.trace) || !Array.isArray(g.path) || g.trace.length !== LAP_TRACE_BUCKETS) return null;
+    return {
+      ms: g.ms,
+      trace: g.trace.map(v => (typeof v === 'number' ? v : undefined)),
+      path: g.path.map(a => (Array.isArray(a) && a.length >= 4) ? { x: a[0], y: a[1], z: a[2], yaw: a[3] } : undefined)
+    };
+  } catch (e) { return null; }
+}
+
+function loadLapRecords() {
+  try {
+    const raw = localStorage.getItem(LAP_RECORD_KEY);
+    const data = raw ? JSON.parse(raw) : {};
+    return (data && typeof data === 'object') ? data : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function getLapRecord(circuitKey) {
+  const rec = loadLapRecords()[circuitKey];
+  return (rec && typeof rec.ms === 'number' && rec.ms > 0) ? rec : null;
+}
+
+// Save the lap if it beats the stored record. Returns { isNew, prevMs }.
+function saveLapRecord(circuitKey, ms) {
+  const prev = getLapRecord(circuitKey);
+  if (prev && prev.ms <= ms) return { isNew: false, prevMs: prev.ms };
+  try {
+    const all = loadLapRecords();
+    all[circuitKey] = { ms: Math.round(ms), at: Date.now() };
+    localStorage.setItem(LAP_RECORD_KEY, JSON.stringify(all));
+  } catch (e) {}
+  return { isNew: true, prevMs: prev ? prev.ms : null };
+}
+
+function updateTrackRecordNote(key) {
+  const el = document.getElementById('trackRecordNote');
+  if (!el) return;
+  const ck = (key && CIRCUITS[key]) ? key : currentCircuitKey;
+  const spec = CIRCUITS[ck];
+  const rec = getLapRecord(ck);
+  const bits = [];
+  if (spec.sub) bits.push(spec.sub);
+  if (spec._lengthM) bits.push(`${(spec._lengthM / 1000).toFixed(2)} km`);
+  bits.push(rec ? `lap record ${formatLapTime(rec.ms)}` : 'no lap record yet');
+  el.textContent = `${spec.name} · ${bits.join(' · ')}`;
+}
+
+// Short race-control style notice in the toast slot. It never cuts a lap toast short.
+function showRaceNotice(text, kind) {
+  const el = document.getElementById('lapToast');
+  if (!el || el.classList.contains('show')) return;
+  const k = document.getElementById('lapToastKicker');
+  const t = document.getElementById('lapToastTime');
+  const sec = document.getElementById('lapToastSectors');
+  const dl = document.getElementById('lapToastDelta');
+  if (k) k.textContent = text;
+  if (t) t.textContent = '';
+  if (sec) sec.textContent = '';
+  if (dl) { dl.textContent = ''; dl.className = ''; }
+  el.className = 'lap-toast notice ' + (kind || 'plain');
+  void el.offsetWidth;
+  el.classList.add('show');
+  clearTimeout(lapToastTimer);
+  lapToastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+let lastErsLowNotice = false;
+let lastTyreHotNoticeAt = 0;
+
+let lapToastTimer = null;
+function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs) {
+  const el = document.getElementById('lapToast');
+  if (!el) return;
+  const k = document.getElementById('lapToastKicker');
+  const t = document.getElementById('lapToastTime');
+  if (k) k.textContent = kicker;
+  if (t) t.textContent = formatLapTime(timeMs);
+  const sec = document.getElementById('lapToastSectors');
+  if (sec) {
+    sec.textContent = (sectorSplits && sectorSplits.every(v => typeof v === 'number' && v > 0))
+      ? sectorSplits.map((v, i) => `S${i + 1} ${(v / 1000).toFixed(3)}`).join('  ·  ')
+      : '';
+  }
+  const dl = document.getElementById('lapToastDelta');
+  if (dl) {
+    if (typeof deltaToPrevBestMs === 'number') {
+      dl.textContent = `${deltaToPrevBestMs <= 0 ? '' : '+'}${(deltaToPrevBestMs / 1000).toFixed(3)}s vs previous best`;
+      dl.className = deltaToPrevBestMs <= 0 ? 'neg' : 'pos';
+    } else {
+      dl.textContent = '';
+      dl.className = '';
+    }
+  }
+  el.className = 'lap-toast ' + (kind || 'plain');
+  void el.offsetWidth;
+  el.classList.add('show');
+  clearTimeout(lapToastTimer);
+  lapToastTimer = setTimeout(() => el.classList.remove('show'), 3200);
 }
 
 // --- RACE START PROCEDURE: FIVE RED LIGHTS, THEN LIGHTS OUT ---
@@ -4839,17 +5539,23 @@ function toggleMainMenu() {
   isMenuOpen = !isMenuOpen;
   document.getElementById('mainMenuOverlay').classList.toggle('hidden', !isMenuOpen);
   document.getElementById('resumeRaceBtn').classList.remove('hidden');
+  const restartBtn = document.getElementById('restartSessionBtn');
+  if (restartBtn) restartBtn.classList.remove('hidden');
 }
 
 let isPitFreezing = false;
 let pitFreezeRemaining = 0;
 
 function triggerPitRepairWithFreeze() {
-  const nearest = findNearestTrackSample(car.x, car.z).sample;
+  const nearRes = findNearestTrackSample(car.x, car.z);
+  const nearest = nearRes.sample;
   car.x = nearest.pt.x;
   car.y = nearest.pt.y;
   car.z = nearest.pt.z;
   car.yaw = Math.atan2(nearest.tan.x, nearest.tan.z);
+  // Keep the lap tracking in step with the new spot, so a reset cannot count as a lap.
+  car.lastTrackIdx = nearRes.index;
+  car.progressT = nearest.t;
   car.vx = 0;
   car.vz = 0;
   car.yawRate = 0;
@@ -4865,6 +5571,7 @@ function triggerPitRepairWithFreeze() {
   car.frontCrumple = 0;
   car.wingCrumple = 0;
   car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
+  skidLastRear[0] = null; skidLastRear[1] = null;
 
   if (playerVisual) {
     playerVisual.mainHull.position.copy(playerVisual.hullBasePos || new THREE.Vector3());
@@ -4898,8 +5605,11 @@ function repairAndResetDamage() {
   if (stallBanner) stallBanner.classList.add('hidden');
   const pitOverlay = document.getElementById('pitFreezeOverlay');
   if (pitOverlay) pitOverlay.classList.add('hidden');
+  resetTyreTemps();
   isPitFreezing = false;
   audioLastGear = 0;
+  audioOverrunTimer = 0;
+  audioPrevThrottle = 0;
 }
 
 function startConfiguredRaceSession() {
@@ -4933,6 +5643,8 @@ function startConfiguredRaceSession() {
     if (badge) badge.textContent = car.compound.toUpperCase();
   }
 
+  saveMenuSettings();
+  applyCarPaint((document.getElementById('menuCarColor') || {}).value);
   loadCircuit(chosen);
   toggleRacingLine(wantLine);
 
@@ -5011,8 +5723,9 @@ function toggleRacingLine(forceVal) {
 }
 
 function cycleCamera() {
-  cameraMode = (cameraMode + 1) % 2;
-  document.getElementById('cameraBtn').textContent = `Cam · ${cameraMode === 0 ? 'Chase' : 'Cockpit'}`;
+  cameraMode = (cameraMode + 1) % 3;
+  const names = ['Chase', 'Cockpit', 'Bumper'];
+  document.getElementById('cameraBtn').textContent = `Cam · ${names[cameraMode]}`;
 }
 
 function resetCarToStart() {
@@ -5023,7 +5736,7 @@ function resetCarToStart() {
   car.x = pos.x; car.y = s.pt.y; car.z = pos.z;
   car.yaw = Math.atan2(s.tan.x, s.tan.z);
   car.vx = 0; car.vz = 0; car.yawRate = 0;
-  car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0;
+  car.airY = 0; car.airVY = 0; car.surfaceGrip = 1.0; car.onKerb = false;
   car.gear = 1; car.laps = 1; car.drsActive = false; car.ersActive = false; car.ersBattery = 100; car.drsGapSec = null;
   car.shiftTimer = 0; car.wheelSpin = 0; car.axPrev = 0; car.ayPrev = 0; car.lockupF = false; car.lockupR = false;
   car.lapStartTime = performance.now();
@@ -5031,7 +5744,15 @@ function resetCarToStart() {
   car.crossedStart = false;
   car.lastTrackIdx = slot.idx;
   car.progressT = s.t;
-  car.bestLapMs = null; car.lastLapMs = null;
+  car.bestLapMs = null; car.lastLapMs = null; car.topSpeedKmh = 0;
+  car.bestTrace = null; car.bestPath = null; car.wrongWayTimer = 0;
+  resetLapTiming();
+  // Hotlap: race the saved track record ghost from the first lap.
+  if (sessionType === 'hotlap') {
+    const storedGhost = loadTrackGhost(currentCircuitKey);
+    if (storedGhost) { car.bestTrace = storedGhost.trace; car.bestPath = storedGhost.path; }
+  }
+  clearSkidMarks();
   document.getElementById('lapCountDisplay').textContent = (sessionType === 'hotlap') ? '1' : `1 / ${targetRaceLaps}`;
   const bestLapEl = document.getElementById('bestLapTime');
   if (bestLapEl) bestLapEl.textContent = '--:--.---';
@@ -5045,6 +5766,8 @@ function resetCarToTrack() {
 }
 
 document.getElementById('startRaceBtn').addEventListener('click', startConfiguredRaceSession);
+const restartSessionBtn = document.getElementById('restartSessionBtn');
+if (restartSessionBtn) restartSessionBtn.addEventListener('click', startConfiguredRaceSession);
 document.getElementById('resumeRaceBtn').addEventListener('click', toggleMainMenu);
 document.getElementById('openMenuBtn').addEventListener('click', toggleMainMenu);
 document.getElementById('cameraBtn').addEventListener('click', cycleCamera);
@@ -5091,6 +5814,11 @@ document.getElementById('setupSusp').addEventListener('input', (e) => {
   car.suspStiffness = parseInt(e.target.value, 10);
   document.getElementById('valSusp').textContent = `${car.suspStiffness} kN/m`;
 });
+document.getElementById('setupBrakeBias').addEventListener('input', (e) => {
+  const pct = parseInt(e.target.value, 10);
+  car.brakeBias = THREE.MathUtils.clamp((pct - 49) / 100, 0, 0.25);
+  document.getElementById('valBrakeBias').textContent = `${pct}% front`;
+});
 
 document.querySelectorAll('.gfx-pick-btn').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -5106,6 +5834,20 @@ if (gfxSelect) {
 }
 
 // Arcade damage mode applies at once when picked in the pause menu.
+const circuitSelectEl = document.getElementById('menuCircuitSelect');
+if (circuitSelectEl) {
+  circuitSelectEl.addEventListener('change', () => updateTrackRecordNote(circuitSelectEl.value));
+}
+
+['menuCircuitSelect', 'menuEventMode', 'menuRaceLaps', 'menuAiSkill', 'menuAiCount', 'menuCompound', 'menuRacingLine', 'menuDamageMode', 'menuGraphicsTier', 'menuCarColor'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('change', saveMenuSettings);
+});
+
+// The paint pick shows on the car at once while the menu is open.
+const carColorSelect = document.getElementById('menuCarColor');
+if (carColorSelect) carColorSelect.addEventListener('change', () => applyCarPaint(carColorSelect.value));
+
 const damageSelect = document.getElementById('menuDamageMode');
 if (damageSelect) {
   damageSelect.addEventListener('change', (e) => {
@@ -5143,8 +5885,11 @@ async function initGame() {
   playerVisual = createGT3CarModel(0xe11d48);
   initCloudsAndFog();
   initHDRIEnvironment();
-  applyGraphicsTier('auto');
-  loadCircuit('solaris');
+  restoreMenuSettings();
+  applyCarPaint((document.getElementById('menuCarColor') || {}).value);
+  const savedTier = (document.getElementById('menuGraphicsTier') || {}).value || 'auto';
+  applyGraphicsTier(savedTier);
+  loadCircuit((document.getElementById('menuCircuitSelect') || {}).value || 'solaris');
   resetCarToStart();
   spawnAiGrid(5);
   requestAnimationFrame(animate);
@@ -5182,6 +5927,10 @@ function animate(now) {
       car.yawRate = 0;
       car.throttle = 0;
       car.brake = 1.0;
+
+      // Frozen pit time does not count on the lap clock.
+      car.lapStartTime += dt * 1000;
+      aiCars.forEach(ai => { ai.lapStartTime += dt * 1000; });
 
       const timerText = document.getElementById('pitTimerCount');
       const timerBar  = document.getElementById('pitTimerBar');

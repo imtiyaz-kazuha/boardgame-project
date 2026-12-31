@@ -1650,3 +1650,169 @@ input[type='range'] {
 @media (max-height: 520px) {
   .timing-tower { display: none !important; }
 }
+
+/* Lap toast banner: new record, personal best, lap complete */
+.lap-toast {
+  position: fixed;
+  left: 50%;
+  top: 92px;
+  transform: translate(-50%, -10px);
+  z-index: 46;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 24px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  text-align: center;
+}
+.lap-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.lap-toast #lapToastKicker {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: #cbd5e1;
+}
+.lap-toast #lapToastTime {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 800;
+  color: #ffffff;
+}
+.lap-toast.record { border-color: rgba(250, 204, 21, 0.7); box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.25), 0 12px 34px rgba(250, 204, 21, 0.18); }
+.lap-toast.record #lapToastKicker { color: #facc15; }
+.lap-toast.best #lapToastKicker { color: #c4b5fd; }
+.lap-toast.best { border-color: rgba(196, 181, 253, 0.5); }
+
+@media (max-width: 639px) {
+  .lap-toast { top: 148px; padding: 8px 16px; }
+  .lap-toast #lapToastTime { font-size: 20px; }
+}
+
+/* Tyre temperature states */
+.tyre-temp.cold { color: #38bdf8; }
+.tyre-temp.hot { color: #f87171; }
+
+/* Live delta to the session best lap */
+.hud-times .delta { color: #94a3b8; }
+.hud-times .delta.green { color: var(--green); }
+.hud-times .delta.red { color: #f87171; }
+
+/* Sector splits line in the lap toast */
+.lap-toast #lapToastSectors {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+  min-height: 12px;
+}
+.lap-toast #lapToastSectors:empty { display: none; }
+
+/* RPM shift lights */
+.rpm-strip.near-red #rpmBar { box-shadow: 0 0 10px rgba(255, 196, 0, 0.75); }
+.rpm-strip.limiter #rpmBar { animation: rpmLimiter 0.12s steps(2) infinite; }
+@keyframes rpmLimiter {
+  0% { filter: brightness(1.6); }
+  100% { filter: brightness(0.8); }
+}
+#gearDisplay.redline { color: #ff3b4a; text-shadow: 0 0 14px rgba(255, 59, 74, 0.7); animation: pulse 0.25s infinite; }
+
+/* Wrong-way warning */
+.wrong-way {
+  position: fixed;
+  left: 50%;
+  top: 150px;
+  transform: translateX(-50%);
+  z-index: 47;
+  pointer-events: none;
+  padding: 8px 18px;
+  border-radius: 10px;
+  background: rgba(185, 28, 28, 0.92);
+  border: 1px solid rgba(254, 202, 202, 0.6);
+  color: #fff;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 18px;
+  letter-spacing: 0.12em;
+  animation: pulse 0.7s infinite;
+}
+@media (max-width: 639px) {
+  .wrong-way { top: 205px; font-size: 15px; }
+}
+
+/* Speed vignette overlay */
+.speed-vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 52%, rgba(2, 6, 23, 0) 52%, rgba(2, 6, 23, 0.55) 100%);
+  opacity: 0;
+  transition: opacity 0.2s linear;
+}
+
+/* Race-control notice style in the toast slot */
+.lap-toast #lapToastTime:empty { display: none; }
+.lap-toast.notice { padding: 9px 22px; }
+.lap-toast.notice #lapToastKicker { font-size: 14px; color: #e2e8f0; }
+.lap-toast.notice.record #lapToastKicker { color: #facc15; }
+
+/* Final classification list in the chequered flag modal */
+.finish-classification {
+  margin: 12px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+.finish-row {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #cbd5e1;
+}
+.finish-row.player {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fff;
+}
+.finish-row .fr-pos { font-weight: 800; color: #f8fafc; }
+.finish-row.player .fr-pos { color: #fbbf24; }
+.finish-row .fr-name { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
+.finish-row .fr-gap { font-weight: 700; color: #94a3b8; }
+.finish-row.player .fr-gap { color: #fbbf24; }
+
+/* Keep the menu inside the card on narrow screens: long control guide lines wrap. */
+.menu-body > .stack { min-width: 0; }
+@media (max-width: 900px) {
+  .guide-grid > div { white-space: normal; flex-wrap: wrap; }
+}
+
+/* Delta to the previous best on the lap toast */
+.lap-toast #lapToastDelta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+  min-height: 12px;
+}
+.lap-toast #lapToastDelta:empty { display: none; }
+.lap-toast #lapToastDelta.neg { color: var(--green); }
+.lap-toast #lapToastDelta.pos { color: #f87171; }
