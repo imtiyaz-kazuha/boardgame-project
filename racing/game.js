@@ -240,23 +240,26 @@ function applyGraphicsTier(tier) {
     configureShadowQuality(true, 1024, 72);
     currentFogMultiplier = 0.9;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
-    setAtmosphereBudgets(14, 6);
+    setAtmosphereBudgets(0, 6);
   } else if (effective === 'ultra') {
     const dpr = Math.min(window.devicePixelRatio || 1.0, 1.35);
     renderer.setPixelRatio(dpr);
     configureShadowQuality(true, 2048, 100);
     currentFogMultiplier = 1.0;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
-    setAtmosphereBudgets(34, 16);
+    setAtmosphereBudgets(0, 16);
   }
 
   if (scene.fog) scene.fog.density = themeFogDensity * currentFogMultiplier;
 
-  // Cinematic post FX, wet puddle reflections and sun shafts run on medium and ultra only.
+  // Cinematic post FX, volumetric clouds, god rays and wet puddle reflections run on medium and ultra only.
   postFX.enabled = effective !== 'low';
+  postFX.godRaysEnabled = effective !== 'low';
+  postFX.godStrength = effective === 'ultra' ? 0.46 : 0.34;
   if (postFX.material) resizePostFX();
   if (puddleReflector) puddleReflector.visible = effective !== 'low';
-  if (sunShaftGroup) sunShaftGroup.visible = effective !== 'low';
+  if (sunShaftGroup) sunShaftGroup.visible = false;
+  setVolumetricCloudQuality(effective);
 
   const quickBtn = document.getElementById('graphicsQuickBtn');
   if (quickBtn) quickBtn.textContent = `GFX · ${effective.toUpperCase()}`;
@@ -324,13 +327,69 @@ const POST_VERTEX_SHADER = `
 `;
 const POST_FRAGMENT_SHADER = `
   uniform sampler2D tDiffuse;
+  uniform sampler2D tDepth;
   uniform vec2 uResolution;
   uniform float uTime;
   uniform float uBlur;
+  uniform vec2 uSunUV;
+  uniform float uSunVisibility;
+  uniform float uGodStrength;
+  uniform vec3 uSunTint;
+  uniform float uCameraNear;
+  uniform float uCameraFar;
+  uniform float uGodDepthEnabled;
   varying vec2 vUv;
 
   vec3 sceneAt(vec2 uv) {
     return texture2D(tDiffuse, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+  }
+
+  float linearPostDepth(float d) {
+    float z = d * 2.0 - 1.0;
+    return (2.0 * uCameraNear * uCameraFar) / (uCameraFar + uCameraNear - z * (uCameraFar - uCameraNear));
+  }
+
+  float godHash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+  }
+
+  // How much sunlight can pass through this sample toward the sun.
+  // Depth keeps the rays behind buildings, trees and the car for real silhouettes.
+  float godMask(vec2 p) {
+    vec2 inb = step(vec2(0.0), p) * step(p, vec2(1.0));
+    if (inb.x * inb.y < 0.5) return 0.0;
+    vec2 pc = clamp(p, vec2(0.001), vec2(0.999));
+    float luma = dot(sceneAt(pc), vec3(0.2126, 0.7152, 0.0722));
+    if (uGodDepthEnabled > 0.5) {
+      float sky = smoothstep(1300.0, 1900.0, linearPostDepth(texture2D(tDepth, pc).x));
+      return sky * smoothstep(0.05, 0.38, luma);
+    }
+    return smoothstep(0.16, 0.62, luma);
+  }
+
+  // Soft radial scattering march from each pixel toward the sun.
+  vec3 volumetricGodRays(vec2 uv) {
+    vec2 sun = uSunUV;
+    vec2 delta = (sun - uv) / 10.0;
+    float jitter = godHash(gl_FragCoord.xy + fract(uTime) * 43.0);
+    vec2 p = uv + delta * jitter;
+    vec3 acc = vec3(0.0);
+    float decay = 1.0;
+    float weights = 0.0;
+    for (int i = 0; i < 10; i++) {
+      float mask = godMask(p);
+      float radial = exp(-length(p - sun) * 1.25);
+      acc += vec3(mask * radial * decay);
+      weights += decay;
+      decay *= 0.925;
+      p += delta;
+    }
+    acc /= max(weights, 0.001);
+    float sunDist = length(uv - sun);
+    float halo = exp(-sunDist * 1.8) * 0.28 + exp(-sunDist * 0.5) * 0.12;
+    float ang = atan(uv.y - sun.y, uv.x - sun.x);
+    float shaft = 0.88 + 0.12 * (0.65 * sin(ang * 7.0 + sin(ang * 2.3) * 1.4 + uTime * 0.04) + 0.35 * sin(ang * 13.0 - 0.8));
+    return acc * halo * shaft * uSunTint;
   }
 
   void main() {
@@ -359,6 +418,12 @@ const POST_FRAGMENT_SHADER = `
     col *= mix(vec3(1.0), vec3(1.055, 1.012, 0.948), smoothstep(0.25, 0.95, luma));
     col = col / (1.0 + max(col - 0.85, 0.0) * 0.35);
 
+    // Soft volumetric god rays scatter warm light from the sun through depth-tested silhouettes.
+    if (uGodStrength > 0.0001 && uSunVisibility > 0.0001) {
+      vec3 rays = volumetricGodRays(uv) * (uGodStrength * uSunVisibility);
+      col += rays;
+    }
+
     // Soft film vignette and fine grain.
     vec2 vuv = uv - 0.5;
     vuv.x *= uResolution.x / max(1.0, uResolution.y);
@@ -372,6 +437,10 @@ const POST_FRAGMENT_SHADER = `
 const postFX = {
   enabled: false,
   blur: 0,
+  godRaysEnabled: false,
+  godStrength: 0.5,
+  depthEnabled: false,
+  depthFallback: null,
   target: null,
   material: null,
   quadScene: new THREE.Scene(),
@@ -385,13 +454,37 @@ const postFX = {
     stencilBuffer: false
   });
   rt.texture.generateMipmaps = false;
+  let depthSupported = false;
+  try {
+    depthSupported = !!(renderer.capabilities.isWebGL2 || (renderer.extensions && renderer.extensions.get('WEBGL_depth_texture')));
+    if (depthSupported) {
+      const depthTex = new THREE.DepthTexture(1, 1);
+      depthTex.type = renderer.capabilities.isWebGL2 ? THREE.UnsignedIntType : THREE.UnsignedShortType;
+      depthTex.format = THREE.DepthFormat;
+      rt.depthTexture = depthTex;
+    }
+  } catch (e) {
+    depthSupported = false;
+    rt.depthTexture = null;
+  }
+  postFX.depthEnabled = depthSupported;
   postFX.target = rt;
+  postFX.depthFallback = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  postFX.depthFallback.needsUpdate = true;
   postFX.material = new THREE.ShaderMaterial({
     uniforms: {
       tDiffuse: { value: rt.texture },
+      tDepth: { value: rt.depthTexture || postFX.depthFallback },
       uResolution: { value: new THREE.Vector2(1, 1) },
       uTime: { value: 0 },
-      uBlur: { value: 0 }
+      uBlur: { value: 0 },
+      uSunUV: { value: new THREE.Vector2(0.5, 0.5) },
+      uSunVisibility: { value: 0 },
+      uGodStrength: { value: 0 },
+      uSunTint: { value: new THREE.Color(0xffdcae) },
+      uCameraNear: { value: camera.near },
+      uCameraFar: { value: camera.far },
+      uGodDepthEnabled: { value: depthSupported ? 1 : 0 }
     },
     vertexShader: POST_VERTEX_SHADER,
     fragmentShader: POST_FRAGMENT_SHADER,
@@ -409,17 +502,41 @@ function resizePostFX() {
   const w = Math.max(1, Math.floor(size.x));
   const h = Math.max(1, Math.floor(size.y));
   postFX.target.setSize(w, h);
+  if (postFX.target.depthTexture) {
+    postFX.target.depthTexture.image.width = w;
+    postFX.target.depthTexture.image.height = h;
+  }
   postFX.material.uniforms.uResolution.value.set(w, h);
 }
+const _sunProjectVec = new THREE.Vector3();
+const _camForwardVec = new THREE.Vector3();
+function updateGodRaySunUniforms() {
+  if (!postFX.material) return;
+  const u = postFX.material.uniforms;
+  camera.updateMatrixWorld();
+  camera.getWorldDirection(_camForwardVec);
+  const facing = _camForwardVec.dot(SUN_OFFSET);
+  _sunProjectVec.copy(camera.position).addScaledVector(SUN_OFFSET, 2000);
+  _sunProjectVec.project(camera);
+  u.uSunUV.value.set(_sunProjectVec.x * 0.5 + 0.5, _sunProjectVec.y * 0.5 + 0.5);
+  const edge = Math.max(Math.abs(_sunProjectVec.x), Math.abs(_sunProjectVec.y));
+  u.uSunVisibility.value = facing > 0.05 ? 1.0 - Math.max(0, Math.min(1, (edge - 0.82) / 0.55)) : 0.0;
+  u.uCameraNear.value = camera.near;
+  u.uCameraFar.value = camera.far;
+}
 function renderFrame() {
-  postFX.material.uniforms.uTime.value = performance.now() * 0.001;
-  postFX.material.uniforms.uBlur.value = postFX.blur;
+  const u = postFX.material.uniforms;
+  u.uTime.value = performance.now() * 0.001;
+  u.uBlur.value = postFX.blur;
+  u.uGodStrength.value = postFX.godRaysEnabled ? postFX.godStrength : 0;
+  updateGodRaySunUniforms();
+  if (cloudLayer.mesh) cloudLayer.mesh.position.copy(camera.position);
   if (!postFX.enabled) {
     renderer.setRenderTarget(null);
     renderer.render(scene, camera);
     return;
   }
-  // Scene goes to an off-screen target, then the grade and blur pass goes to the canvas.
+  // Scene goes to an off-screen target, then the grade, blur and god-ray pass goes to the canvas.
   renderer.setRenderTarget(postFX.target);
   renderer.render(scene, camera);
   renderer.setRenderTarget(null);
@@ -618,6 +735,15 @@ function updateCircuitAtmosphere(theme) {
   for (let ci = 0; ci < cloudSprites.length; ci++) cloudSprites[ci].material.color.setHex(look.cloudTint);
   for (let mi = 0; mi < mistSprites.length; mi++) mistSprites[mi].material.color.setHex(fogColor);
   layoutMistBanks();
+  if (cloudLayer.material) {
+    cloudLayer.material.uniforms.uCloudLit.value.setHex(look.cloudTint).multiplyScalar(1.35);
+    cloudLayer.material.uniforms.uCloudShade.value.setHex(fogColor).lerp(new THREE.Color(0x7b8fab), 0.82).multiplyScalar(0.68);
+    cloudLayer.material.uniforms.uHazeColor.value.setHex(fogColor).lerp(new THREE.Color(0xd9a37a), 0.35);
+    cloudLayer.material.uniforms.uOpacity.value = theme === 'spa' || theme === 'nurburgring' ? 1.05 : 0.92;
+  }
+  if (postFX.material) {
+    postFX.material.uniforms.uSunTint.value.setHex(sunColor).lerp(new THREE.Color(0xffc98f), 0.35);
+  }
 
   const skyCanvas = document.createElement('canvas');
   skyCanvas.width = 1024; skyCanvas.height = 512;
@@ -672,8 +798,9 @@ function updateCircuitAtmosphere(theme) {
   if (skyDomeMesh) scene.remove(skyDomeMesh);
   skyDomeMesh = new THREE.Mesh(
     new THREE.SphereGeometry(2200, 48, 32),
-    new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+    new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false })
   );
+  skyDomeMesh.renderOrder = -2;
   scene.add(skyDomeMesh);
   skyDomeMesh.visible = !hdriSkyTexture; // HDRI sky replaces the painted dome once it loads
   if (hdriSkyTexture) applyHDRIEnvironment();
@@ -862,7 +989,7 @@ function initHDRIEnvironment() {
   });
 }
 
-// --- Volumetric cloud layer and drifting low mist ---
+// --- Volumetric ray-marched cloud layer and drifting low mist ---
 const cloudsGroup = new THREE.Group();
 const mistGroup = new THREE.Group();
 scene.add(cloudsGroup);
@@ -871,6 +998,200 @@ const cloudSprites = [];
 const mistSprites = [];
 const CLOUD_MAX = 36;
 const MIST_MAX = 16;
+
+// Each sky pixel marches a ray through a cloud slab and samples 3D noise for density.
+// Two extra density samples toward the sun give self-shadowed, silver-edged clouds.
+const CLOUD_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform float uSteps;
+  uniform float uCoverage;
+  uniform float uOpacity;
+  uniform vec3 uSunDir;
+  uniform vec3 uCloudLit;
+  uniform vec3 uCloudShade;
+  uniform vec3 uHazeColor;
+  varying vec3 vWorldPos;
+
+  float cloudHash(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+  }
+
+  float cloudNoise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = cloudHash(i);
+    float n100 = cloudHash(i + vec3(1.0, 0.0, 0.0));
+    float n010 = cloudHash(i + vec3(0.0, 1.0, 0.0));
+    float n110 = cloudHash(i + vec3(1.0, 1.0, 0.0));
+    float n001 = cloudHash(i + vec3(0.0, 0.0, 1.0));
+    float n101 = cloudHash(i + vec3(1.0, 0.0, 1.0));
+    float n011 = cloudHash(i + vec3(0.0, 1.0, 1.0));
+    float n111 = cloudHash(i + vec3(1.0, 1.0, 1.0));
+    return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+  }
+
+  float cloudFbm(vec3 p) {
+    float f = cloudNoise(p) * 0.56;
+    p = p * 2.07 + vec3(17.1, 3.7, 9.2);
+    f += cloudNoise(p) * 0.28;
+    p = p * 2.11 + vec3(5.3, 13.4, 2.8);
+    f += cloudNoise(p) * 0.16;
+    return f;
+  }
+
+  float cloudDensityAt(vec3 p, float h) {
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float profile = smoothstep(0.0, 0.16, h) * smoothstep(1.0, 0.5, h);
+    vec3 q = p * 0.00165;
+    q.xz += vec2(uTime * 0.0035, uTime * 0.0014);
+    float f = cloudFbm(q + vec3(0.37, 0.0, 0.11));
+    float detail = cloudNoise(q * 4.7 + vec3(uTime * 0.011, 0.0, 0.0));
+    f = (f + (detail - 0.5) * 0.2 - 0.5) * 1.75 + 0.5;
+    float thresh = 0.60 - uCoverage * 0.28;
+    float base = smoothstep(thresh, thresh + 0.17, f);
+    if (base <= 0.001) return 0.0;
+    return clamp(base * (0.58 + 0.42 * detail) * profile, 0.0, 1.0);
+  }
+
+  void main() {
+    vec3 ro = cameraPosition;
+    vec3 rd = normalize(vWorldPos - ro);
+    if (rd.y < 0.012) discard;
+    const float BASE_Y = 420.0;
+    const float TOP_Y = 1080.0;
+    float t0 = (BASE_Y - ro.y) / rd.y;
+    float t1 = (TOP_Y - ro.y) / rd.y;
+    t0 = max(t0, 0.0);
+    t1 = min(t1, 2700.0);
+    if (t0 >= t1) discard;
+    float steps = max(uSteps, 1.0);
+    float seg = (t1 - t0) / steps;
+    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453 + uTime * 0.37);
+    float transmittance = 1.0;
+    vec3 scattered = vec3(0.0);
+    for (int i = 0; i < 18; i++) {
+      if (float(i) >= steps) break;
+      float t = t0 + (float(i) + jitter) * seg;
+      vec3 p = ro + rd * t;
+      float h = clamp((p.y - BASE_Y) / (TOP_Y - BASE_Y), 0.0, 1.0);
+      float d = cloudDensityAt(p, h);
+      if (d > 0.004) {
+        float lightH1 = clamp((p.y + uSunDir.y * 95.0 - BASE_Y) / (TOP_Y - BASE_Y), 0.0, 1.0);
+        float lightH2 = clamp((p.y + uSunDir.y * 210.0 - BASE_Y) / (TOP_Y - BASE_Y), 0.0, 1.0);
+        float ld = cloudDensityAt(p + uSunDir * 95.0, lightH1) * 0.9 + cloudDensityAt(p + uSunDir * 210.0, lightH2) * 0.75;
+        float sunT = exp(-ld * 1.35);
+        float powder = 1.0 - 0.45 * exp(-d * 3.0);
+        float forward = pow(max(dot(rd, uSunDir), 0.0), 5.0);
+        vec3 lightCol = mix(uCloudShade, uCloudLit, 0.25 + 0.75 * sunT);
+        lightCol += uCloudLit * forward * sunT * 0.6;
+        lightCol *= 0.68 + 0.38 * smoothstep(0.0, 0.7, h);
+        lightCol *= powder;
+        float alpha = 1.0 - exp(-d * seg * 0.0034 * uOpacity);
+        scattered += transmittance * alpha * lightCol;
+        transmittance *= 1.0 - alpha;
+        if (transmittance < 0.035) break;
+      }
+    }
+    float alpha = 1.0 - transmittance;
+    if (alpha < 0.004) discard;
+    vec3 col = scattered / max(alpha, 0.001);
+    float distFade = exp(-max(t0, 0.0) * 0.00024);
+    float haze = 1.0 - distFade;
+    col = mix(col, uHazeColor, haze * 0.45);
+    alpha *= smoothstep(0.012, 0.13, rd.y) * mix(1.0, 0.78, haze);
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+  }
+`;
+const cloudLayer = {
+  mesh: null,
+  material: null,
+  time: 0
+};
+
+function initVolumetricClouds() {
+  if (cloudLayer.mesh) return;
+  const geo = new THREE.SphereGeometry(2800, 32, 20);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSteps: { value: 16 },
+      uCoverage: { value: 0.30 },
+      uOpacity: { value: 1.0 },
+      uSunDir: { value: SUN_OFFSET.clone() },
+      uCloudLit: { value: new THREE.Color(0xffe4c8).multiplyScalar(1.18) },
+      uCloudShade: { value: new THREE.Color(0x52698f).multiplyScalar(0.5) },
+      uHazeColor: { value: new THREE.Color(0x8a6a5a) }
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: CLOUD_FRAGMENT_SHADER,
+    side: THREE.BackSide,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    fog: false
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -5;
+  mesh.visible = false;
+  scene.add(mesh);
+  cloudLayer.mesh = mesh;
+  cloudLayer.material = mat;
+}
+
+function setVolumetricCloudQuality(effective) {
+  if (!cloudLayer.mesh) return;
+  const steps = effective === 'ultra' ? 16 : (effective === 'medium' ? 10 : 0);
+  cloudLayer.mesh.visible = steps > 0;
+  cloudLayer.material.uniforms.uSteps.value = Math.max(1, steps);
+}
+
+function makeCloudTexture(seed) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const ctx = c.getContext('2d');
+  let s = seed * 9301 + 49297;
+  const rnd = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
+  const puffs = 30 + Math.floor(rnd() * 10);
+  for (let i = 0; i < puffs; i++) {
+    const px = 26 + rnd() * 204;
+    const edge = Math.abs(px - 128) / 128;
+    const maxH = 46 * (1 - edge * edge);
+    const py = 86 - rnd() * maxH;
+    const r = 16 + rnd() * 30 * (1 - edge * 0.6);
+    const g = ctx.createRadialGradient(px, py, r * 0.1, px, py, r);
+    const top = py < 58;
+    const lr = top ? 255 : 214;
+    const lg = top ? 255 : 220;
+    const lb = top ? 255 : 232;
+    g.addColorStop(0, `rgba(${lr},${lg},${lb},0.62)`);
+    g.addColorStop(0.55, `rgba(${lr - 18},${lg - 14},${lb - 10},0.30)`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Soften the flat cloud base into the sky
+  ctx.globalCompositeOperation = 'destination-out';
+  const fade = ctx.createLinearGradient(0, 74, 0, 128);
+  fade.addColorStop(0, 'rgba(0,0,0,0)');
+  fade.addColorStop(1, 'rgba(0,0,0,1)');
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 74, 256, 54);
+  ctx.globalCompositeOperation = 'source-over';
+  return new THREE.CanvasTexture(c);
+}
 
 function makeCloudTexture(seed) {
   const c = document.createElement('canvas');
@@ -926,27 +1247,7 @@ function makeMistTexture() {
 }
 
 function initCloudsAndFog() {
-  const cloudTextures = [makeCloudTexture(7), makeCloudTexture(23), makeCloudTexture(41)];
-  for (let i = 0; i < CLOUD_MAX; i++) {
-    const mat = new THREE.SpriteMaterial({
-      map: cloudTextures[i % cloudTextures.length],
-      transparent: true,
-      opacity: 0.55 + Math.random() * 0.3,
-      depthWrite: false,
-      fog: false,
-      color: 0xffffff
-    });
-    const sp = new THREE.Sprite(mat);
-    const ang = (i / CLOUD_MAX) * Math.PI * 2 + (Math.random() - 0.5) * 0.7;
-    const rad = 650 + Math.pow(Math.random(), 0.8) * 1300;
-    sp.position.set(Math.cos(ang) * rad, 200 + Math.random() * 520, Math.sin(ang) * rad);
-    const w = 520 + Math.random() * 820;
-    sp.scale.set(w, w * (0.34 + Math.random() * 0.16), 1);
-    sp.userData.wind = 0.5 + Math.random() * 0.9;
-    sp.visible = false;
-    cloudSprites.push(sp);
-    cloudsGroup.add(sp);
-  }
+  initVolumetricClouds();
   const mistTex = makeMistTexture();
   for (let i = 0; i < MIST_MAX; i++) {
     const mat = new THREE.SpriteMaterial({ map: mistTex, transparent: true, opacity: 0.1, depthWrite: false, fog: true, color: 0x8fa3b8 });
@@ -984,6 +1285,8 @@ function updateAtmosphereMotion(dt) {
   if (puddleReflector && puddleReflector.material && puddleReflector.material.uniforms.uTime) {
     puddleReflector.material.uniforms.uTime.value += dt;
   }
+  cloudLayer.time += dt;
+  if (cloudLayer.material) cloudLayer.material.uniforms.uTime.value = cloudLayer.time;
   for (let i = 0; i < cloudSprites.length; i++) {
     const sp = cloudSprites[i];
     if (!sp.visible) continue;
@@ -2068,41 +2371,10 @@ function disposeSunShafts() {
   while (sunShaftGroup.children.length > 0) sunShaftGroup.remove(sunShaftGroup.children[0]);
 }
 
-// Soft additive beams that slant down through the tree line in the sun direction.
+// Old flat additive shafts are replaced by the depth-aware volumetric god-ray pass in post FX.
 function buildSunShafts() {
   disposeSunShafts();
-  if (!trackSamples.length) return;
-  const tex = getSunShaftTexture();
-  const downSun = SUN_OFFSET.clone().normalize().negate();
-  const beamQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), downSun);
-  sunShaftGroup.quaternion.identity();
-  const eff = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
-  sunShaftGroup.visible = eff !== 'low';
-  for (let k = 0; k < 10; k++) {
-    const s = trackSamples[Math.floor((k + 0.5) / 10 * TRACK_SAMPLES) % TRACK_SAMPLES];
-    const side = k % 2 === 0 ? -1 : 1;
-    const off = (s.wallOff || WALL_OFFSET) + 14 + Math.random() * 23;
-    const target = s.pt.clone().addScaledVector(s.right, side * off);
-    const center = target.clone().addScaledVector(SUN_OFFSET, 30).add(new THREE.Vector3(0, 1.5, 0));
-    const w = 8 + Math.random() * 11;
-    const l = 70 + Math.random() * 26;
-    const geom = new THREE.PlaneGeometry(w, l);
-    for (let cross = 0; cross < 2; cross++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: tex, transparent: true, opacity: 0.055 + Math.random() * 0.07, depthWrite: false,
-        blending: THREE.AdditiveBlending, side: THREE.DoubleSide, color: 0xffd6a0, fog: false
-      });
-      mat.userData.keepMap = true;
-      const mesh = new THREE.Mesh(geom, mat);
-      // Aim the long axis along the sunlight, then cross the two planes around that axis.
-      mesh.quaternion.copy(beamQuat);
-      mesh.rotateY(cross * Math.PI / 2);
-      mesh.position.copy(center);
-      mesh.renderOrder = 4;
-      mesh.frustumCulled = false;
-      sunShaftGroup.add(mesh);
-    }
-  }
+  if (sunShaftGroup) sunShaftGroup.visible = false;
 }
 
 function loadCircuit(circuitKey) {
