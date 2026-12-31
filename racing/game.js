@@ -4095,6 +4095,9 @@ function updateSeasonNote() {
   const box = document.getElementById('seasonBox');
   const note = document.getElementById('seasonNote');
   if (!box || !note || !modeEl) return;
+  // The hotlap note only applies to the hotlap session.
+  const hotNote = document.getElementById('hotlapNote');
+  if (hotNote) hotNote.classList.toggle('hidden', modeEl.value !== 'hotlap');
   if (modeEl.value !== 'season') { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
   const total = SEASON_CALENDAR.length;
@@ -5622,7 +5625,8 @@ function updateCareerNote() {
     el.textContent = 'Career: no races yet. Race finishes, wins, poles and titles add up here.';
     return;
   }
-  el.textContent = `Career: ${c.starts} races · ${c.wins} wins · ${c.podiums} podiums · ${c.poles} poles · ${c.fastestLaps} fastest laps · ${c.titles} titles · ${Math.round(c.km)} km`;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  el.textContent = `Career: ${plural(c.starts, 'race', 'races')} · ${plural(c.wins, 'win', 'wins')} · ${plural(c.podiums, 'podium', 'podiums')} · ${plural(c.poles, 'pole', 'poles')} · ${plural(c.fastestLaps, 'fastest lap', 'fastest laps')} · ${plural(c.titles, 'title', 'titles')} · ${Math.round(c.km)} km`;
 }
 
 // --- SECTOR TIMING AND LIVE DELTA ---
@@ -6360,6 +6364,8 @@ async function initGame() {
   const savedTier = (document.getElementById('menuGraphicsTier') || {}).value || 'auto';
   applyGraphicsTier(savedTier);
   loadCircuit((document.getElementById('menuCircuitSelect') || {}).value || 'solaris');
+  // Apply the saved racing line choice to the scene before the first session.
+  toggleRacingLine((document.getElementById('menuRacingLine') || {}).value === 'on');
   resetCarToStart();
   spawnAiGrid(5);
   requestAnimationFrame(animate);
