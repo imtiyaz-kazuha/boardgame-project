@@ -1816,3 +1816,62 @@ input[type='range'] {
 .lap-toast #lapToastDelta:empty { display: none; }
 .lap-toast #lapToastDelta.neg { color: var(--green); }
 .lap-toast #lapToastDelta.pos { color: #f87171; }
+
+/* Championship season: menu box and finish-modal standings */
+.season-box {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.07);
+  border-radius: 10px;
+}
+.season-box.hidden { display: none; }
+.season-box .field-note { margin: 0; color: #cbd5e1; }
+.season-reset {
+  margin-top: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--mut);
+  font: 700 10px/1.2 var(--font-mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+.season-reset:hover { color: #fff; border-color: rgba(255, 255, 255, 0.3); }
+.finish-season {
+  margin: 8px 0 4px;
+  padding: 9px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.07);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.finish-season.hidden { display: none; }
+.finish-season .fs-head {
+  font: 700 10px/1.45 var(--font-mono);
+  letter-spacing: 0.03em;
+  color: #fbbf24;
+}
+.finish-season .fs-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.finish-season .finish-row { padding: 4px 10px; }
+/* Season finish: tighter rows so the standings and the buttons fit on short screens. */
+.modal-card.season-finish .modal-strip { margin-bottom: 12px; }
+.modal-card.season-finish .stat-table { margin-bottom: 12px; }
+.modal-card.season-finish .stat-row { padding: 4px 0; }
+.modal-card.season-finish .finish-classification { max-height: 104px; margin: 8px 0 4px; }
+.modal-card.season-finish .finish-season { margin: 6px 0 8px; padding: 8px 10px; }
+.modal-card.season-finish .finish-season .fs-table { max-height: 88px; }
+.modal-card.season-finish .modal-actions { margin-top: 6px; }
+@media (max-width: 480px) {
+  .modal-card.season-finish .finish-classification { max-height: 92px; }
+  .modal-card.season-finish .finish-season .fs-table { max-height: 74px; }
+}

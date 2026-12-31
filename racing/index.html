@@ -6,7 +6,7 @@
   <title>Imti Corsa GT: Pro Simulator | Imtiboard</title>
   <link rel="stylesheet" href="../shared/common.css" />
   <link rel="stylesheet" href="../shared/mobile.css">
-  <link rel="stylesheet" href="racing.css?v=9.50" />
+  <link rel="stylesheet" href="racing.css?v=9.60" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
@@ -66,6 +66,7 @@
                 <option value="race">Race only</option>
                 <option value="quali">Quali only</option>
                 <option value="hotlap">Hotlap — solo time attack</option>
+                <option value="season">Championship — 5-round season</option>
               </select>
             </div>
             <div class="field">
@@ -80,6 +81,11 @@
           </div>
 
           <p class="field-note">Hotlap: no AI and no lap limit. The lap clock starts at the line, and your best lap or the track record runs as a ghost car.</p>
+
+          <div id="seasonBox" class="season-box hidden">
+            <p id="seasonNote" class="field-note"></p>
+            <button id="seasonResetBtn" class="season-reset" type="button">Start a new season</button>
+          </div>
 
           <div class="field">
             <label for="menuAiSkill"><span><span class="num">04</span>AI Pace</span></label>
@@ -272,6 +278,11 @@
       </div>
 
       <div id="finishClassification" class="finish-classification"></div>
+
+      <div id="finishSeason" class="finish-season hidden">
+        <div id="finishSeasonHead" class="fs-head"></div>
+        <div id="finishSeasonTable" class="fs-table"></div>
+      </div>
 
       <div class="modal-actions">
         <button id="finishRestartBtn" class="btn-primary">↺ Race Again</button>
@@ -562,6 +573,6 @@
     </div>
   </div>
 
-  <script src="game.js?v=9.50"></script>
+  <script src="game.js?v=9.60"></script>
 </body>
 </html>
