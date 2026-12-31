@@ -240,9 +240,9 @@ function applyGraphicsTier(tier) {
     configureShadowQuality(true, 1024, 72);
     currentFogMultiplier = 0.9;
     if (environmentPropsGroup) environmentPropsGroup.visible = true;
-    setAtmosphereBudgets(18, 8);
+    setAtmosphereBudgets(14, 6);
   } else if (effective === 'ultra') {
-    const dpr = Math.min(window.devicePixelRatio || 1.0, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1.0, 1.35);
     renderer.setPixelRatio(dpr);
     configureShadowQuality(true, 2048, 100);
     currentFogMultiplier = 1.0;
@@ -280,9 +280,9 @@ function evaluateAdaptivePerformance(dt) {
   // Check every 90 frames (~1.5 seconds)
   if (frameCounter >= 90) {
     const avgFps = frameCounter / frameTimeAccum;
-    if (avgFps < 32 && activeEffectiveTier !== 'low') {
-      // Detected lag or frame drop below 32 FPS -> Drop down to performance mode!
-      activeEffectiveTier = 'low';
+    if (avgFps < 31 && activeEffectiveTier !== 'low') {
+      // Step down one tier at a time so one slow patch does not remove all effects at once.
+      activeEffectiveTier = activeEffectiveTier === 'ultra' ? 'medium' : 'low';
       applyGraphicsTier('auto');
     } else if (avgFps > 57 && isWeakDevice === false && activeEffectiveTier === 'medium') {
       // Very smooth performance -> elevate to ultra
@@ -340,16 +340,13 @@ const POST_FRAGMENT_SHADER = `
     vec2 dir = uv - center;
     vec3 col = vec3(0.0);
     float total = 0.0;
-    // Radial zoom blur grows with speed; the centre stays sharp like a lens focus.
-    for (int i = 0; i < 10; i++) {
-      float f = float(i) / 9.0;
-      float scale = 1.0 - f * speed * 0.030 * (0.35 + dot(dir, dir) * 2.4);
+    // Radial zoom blur grows with speed. Six taps keep the streak smooth at a much lower fill cost.
+    for (int i = 0; i < 6; i++) {
+      float f = float(i) / 5.0;
+      float scale = 1.0 - f * speed * 0.034 * (0.35 + dot(dir, dir) * 2.4);
       vec2 suv = center + dir * scale + vec2(-f * speed * 0.007, 0.0);
       float w = 1.0 - f * 0.55;
-      float ca = (f - 0.5) * speed * 0.0014;
-      col.r += sceneAt(suv + dir * ca).r * w;
-      col.g += sceneAt(suv).g * w;
-      col.b += sceneAt(suv - dir * ca).b * w;
+      col += sceneAt(suv) * w;
       total += w;
     }
     col /= total;
@@ -832,8 +829,11 @@ function applyHDRIEnvironment() {
       mats.forEach((m) => {
         if (m && m.envMap === proceduralEnvMap) {
           m.envMap = hdriEnvMap;
-          // The photo sky is much brighter than the old cube, so lower the reflection strength
-          m.envMapIntensity = (m.envMapIntensity || 1) * 0.42;
+          // Car paint and glass carry their target HDRI strength. Other materials use the softer default.
+          const targetIntensity = (m.userData && typeof m.userData.hdriEnvIntensity === 'number')
+            ? m.userData.hdriEnvIntensity
+            : (m.envMapIntensity || 1) * 0.42;
+          m.envMapIntensity = targetIntensity;
           m.needsUpdate = true;
         }
       });
@@ -1860,6 +1860,7 @@ function markKerbsAndSausages(samples) {
 
 // --- Wet puddle planar reflections, guardrail contact AO and sun shafts ---
 let puddleReflector = null;
+let puddleReflectFrame = 0;
 let sunShaftGroup = new THREE.Group();
 scene.add(sunShaftGroup);
 let wallAOTexture = null;
@@ -2011,7 +2012,7 @@ function buildWetPuddles() {
   geo.setIndex(idx);
 
   const eff = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
-  const texSize = eff === 'ultra' ? 512 : 256;
+  const texSize = eff === 'ultra' ? 256 : 192;
   const mesh = new THREE.Reflector(geo, {
     clipBias: 0.003,
     textureWidth: texSize,
@@ -2026,6 +2027,15 @@ function buildWetPuddles() {
   mesh.material.depthWrite = false;
   mesh.material.uniforms.uOpacity.value = 0.56;
   mesh.visible = eff !== 'low';
+  // Render the mirrored scene every second frame on Ultra and every third frame on Medium.
+  // Skipped frames reuse the last reflection texture, so the puddle never blinks out.
+  const renderReflection = mesh.onBeforeRender;
+  mesh.onBeforeRender = function (renderer, sceneRef, camRef) {
+    const effNow = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
+    const stride = effNow === 'ultra' ? 2 : 3;
+    if (puddleReflectFrame % stride !== 0) return;
+    renderReflection.call(this, renderer, sceneRef, camRef);
+  };
   circuitGroup.add(mesh);
   puddleReflector = mesh;
 }
@@ -2068,8 +2078,8 @@ function buildSunShafts() {
   sunShaftGroup.quaternion.identity();
   const eff = currentGraphicsTier === 'auto' ? activeEffectiveTier : currentGraphicsTier;
   sunShaftGroup.visible = eff !== 'low';
-  for (let k = 0; k < 14; k++) {
-    const s = trackSamples[Math.floor((k + 0.5) / 14 * TRACK_SAMPLES) % TRACK_SAMPLES];
+  for (let k = 0; k < 10; k++) {
+    const s = trackSamples[Math.floor((k + 0.5) / 10 * TRACK_SAMPLES) % TRACK_SAMPLES];
     const side = k % 2 === 0 ? -1 : 1;
     const off = (s.wallOff || WALL_OFFSET) + 14 + Math.random() * 23;
     const target = s.pt.clone().addScaledVector(s.right, side * off);
@@ -2570,6 +2580,113 @@ function loadCircuit(circuitKey) {
   buildSunShafts();
 }
 
+// --- CAR PAINT DEPTH, REFLECTIONS AND LIGHT HELPERS ---
+// Give car materials a fixed reflection strength that is the same with the cube fallback and the HDRI sky.
+function configureCarReflection(mat, envMap, hdriIntensity) {
+  mat.envMap = envMap;
+  mat.userData.hdriEnvIntensity = hdriIntensity;
+  mat.envMapIntensity = hdriEnvMap ? hdriIntensity : hdriIntensity * 0.65;
+  return mat;
+}
+
+// Dark tinted glass with strong sky reflections. No transmission pass, so it is cheaper and still glossy.
+function createCarGlassMaterial(envMap) {
+  return configureCarReflection(new THREE.MeshPhysicalMaterial({
+    color: 0x081422,
+    metalness: 0.18,
+    roughness: 0.05,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.03,
+    reflectivity: 0.85,
+    transparent: true,
+    opacity: 0.90,
+    depthWrite: true
+  }), envMap, 1.05);
+}
+
+// Object-space paint depth: soft lower-body shading, cloudy metallic variation, flake grain and sparse clearcoat glints.
+// The model has no UV sets, so the detail is generated from local position in the shader.
+function applyCarPaintDepth(mat, gradMin, gradMax) {
+  mat.userData.carPaintDepth = true;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPaintGradMin = { value: gradMin };
+    shader.uniforms.uPaintGradMax = { value: gradMax };
+    shader.vertexShader = 'varying vec3 vCarPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n  vCarPos = position;'
+    );
+    shader.fragmentShader = `
+      uniform float uPaintGradMin;
+      uniform float uPaintGradMax;
+      varying vec3 vCarPos;
+      float carPaintHash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float carPaintNoise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float n000 = carPaintHash(i);
+        float n100 = carPaintHash(i + vec3(1.0, 0.0, 0.0));
+        float n010 = carPaintHash(i + vec3(0.0, 1.0, 0.0));
+        float n110 = carPaintHash(i + vec3(1.0, 1.0, 0.0));
+        float n001 = carPaintHash(i + vec3(0.0, 0.0, 1.0));
+        float n101 = carPaintHash(i + vec3(1.0, 0.0, 1.0));
+        float n011 = carPaintHash(i + vec3(0.0, 1.0, 1.0));
+        float n111 = carPaintHash(i + vec3(1.0, 1.0, 1.0));
+        return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+      }
+    ` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `#include <roughnessmap_fragment>
+      roughnessFactor *= mix(0.86, 1.06, carPaintNoise(vCarPos * 2.4));`
+    ).replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      float carBroad = carPaintNoise(vCarPos * 2.4);
+      float carGradT = clamp((vCarPos.y - uPaintGradMin) / max(0.0001, uPaintGradMax - uPaintGradMin), 0.0, 1.0);
+      float carGrad = smoothstep(0.0, 1.0, carGradT);
+      diffuseColor.rgb *= mix(0.72, 1.0, mix(1.0, carGrad, step(0.0001, uPaintGradMax - uPaintGradMin)));
+      diffuseColor.rgb *= 0.86 + 0.16 * carBroad;`
+    ).replace(
+      '#include <normal_fragment_maps>',
+      `#include <normal_fragment_maps>
+      vec3 carGrain = vec3(carPaintHash(floor(vCarPos * 120.0)) - 0.5, carPaintHash(floor(vCarPos * 131.0) + 7.0) - 0.5, 0.0);
+      normal = normalize(normal + carGrain * 0.035);`
+    ).replace(
+      'gl_FragColor = vec4( outgoingLight, diffuseColor.a );',
+      `float carFlake = smoothstep(0.78, 1.0, carPaintHash(floor(vCarPos * 170.0)));
+      float carFresnel = pow(1.0 - clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0), 2.0);
+      outgoingLight += vec3(1.0, 0.86, 0.72) * carFlake * (0.10 + 0.90 * carFresnel) * 0.14;
+      gl_FragColor = vec4( outgoingLight, diffuseColor.a );`
+    );
+  };
+  mat.customProgramCacheKey = () => 'car-paint-depth';
+  return mat;
+}
+
+// Make the GLTF tail-light bar taller and thicker. Geometry is shared by every car, so this runs once.
+function upgradeGltfCarTemplate(root) {
+  const tail = root && root.getObjectByName ? root.getObjectByName('Hypercar_TailLight') : null;
+  if (!tail || !tail.geometry || !tail.geometry.attributes.position) return;
+  const geo = tail.geometry;
+  geo.computeBoundingBox();
+  const center = new THREE.Vector3();
+  geo.boundingBox.getCenter(center);
+  const arr = geo.attributes.position.array;
+  for (let i = 0; i < arr.length; i += 3) {
+    arr[i] = center.x + (arr[i] - center.x) * 1.04;
+    arr[i + 1] = center.y + (arr[i + 1] - center.y) * 4.5;
+    arr[i + 2] = center.z + (arr[i + 2] - center.z) * 2.0;
+  }
+  geo.attributes.position.needsUpdate = true;
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+}
+
 // --- 4. 3D HIGH-FIDELITY SCULPTED GT3 CAR FACTORY ---
 function createProceduralGT3CarModel(hexColor) {
   const root = new THREE.Group();
@@ -2580,39 +2697,26 @@ function createProceduralGT3CarModel(hexColor) {
   const carbonTex = generateProceduralCarbonTexture();
   const envMap = getProceduralEnvMap();
 
-  const envScale = hdriEnvMap ? 0.42 : 1.0; // Photo sky is brighter than the old procedural cube
-  const paintMat = new THREE.MeshPhysicalMaterial({
+  const paintMat = applyCarPaintDepth(configureCarReflection(new THREE.MeshPhysicalMaterial({
     color: hexColor,
-    metalness: 0.78,
-    roughness: 0.14,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.07,
-    envMap: envMap,
-    envMapIntensity: 1.35 * envScale
-  });
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0b1526,
-    metalness: 0.25,
-    roughness: 0.04,
-    transmission: 0.45,
-    transparent: true,
-    opacity: 0.90,
-    envMap: envMap,
-    envMapIntensity: 1.6 * envScale
-  });
-  const carbonMat = new THREE.MeshStandardMaterial({
+    metalness: 0.60,
+    roughness: 0.24,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.06,
+    reflectivity: 0.88
+  }), envMap, 0.95), 0.0, 0.0);
+  const glassMat = createCarGlassMaterial(envMap);
+  const carbonMat = configureCarReflection(new THREE.MeshStandardMaterial({
     map: carbonTex,
     color: 0x22262e,
     metalness: 0.45,
-    roughness: 0.32,
-    envMap: envMap,
-    envMapIntensity: 0.7 * envScale
-  });
+    roughness: 0.32
+  }), envMap, 0.35);
   const grillMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.9 });
   const headLightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const drlMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
   const brakeLightMat = new THREE.MeshBasicMaterial({ color: 0x550000 });
-  const exhaustMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 });
+  const exhaustMat = configureCarReflection(new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }), envMap, 0.8);
 
   // Carbon flat floor & side skirts
   const underbody = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.08, 4.46), carbonMat);
@@ -2772,10 +2876,15 @@ function createProceduralGT3CarModel(hexColor) {
     bodyPivot.add(pipe);
   });
 
-  // Full-Width GT3 LED Brake Light Bar
-  const brakeLightBar = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.075, 0.06), brakeLightMat);
-  brakeLightBar.position.set(0, 0.62, -2.28);
+  // Full-width GT3 LED brake light bar with tall outer end blocks
+  const brakeLightBar = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.13, 0.08), brakeLightMat);
+  brakeLightBar.position.set(0, 0.63, -2.29);
   bodyPivot.add(brakeLightBar);
+  [-0.86, 0.86].forEach(bx => {
+    const brakeEnd = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.27, 0.08), brakeLightMat);
+    brakeEnd.position.set(bx, 0.59, -2.285);
+    bodyPivot.add(brakeEnd);
+  });
 
   // Swan-Neck Rear Wing Uprights + Sculpted Wing + Endplates
   [-0.52, 0.52].forEach(px => {
@@ -2810,13 +2919,11 @@ function createProceduralGT3CarModel(hexColor) {
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x111215, roughness: 0.88 });
   const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.355, 16);
   rimGeo.rotateZ(Math.PI / 2);
-  const rimMat = new THREE.MeshStandardMaterial({
+  const rimMat = configureCarReflection(new THREE.MeshStandardMaterial({
     color: 0xd4af37,
     metalness: 0.90,
-    roughness: 0.20,
-    envMap: envMap,
-    envMapIntensity: 1.4 * envScale
-  });
+    roughness: 0.20
+  }), envMap, 1.0);
   const spokeGeo = new THREE.BoxGeometry(0.365, 0.42, 0.045);
   const hubMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.3 });
   const caliperMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 });
@@ -2871,7 +2978,7 @@ function loadCarModelTemplate() {
     }
     loader.load(
       'https://raw.githubusercontent.com/drcollect/collect-cars/main/models/hypercar.glb',
-      (gltf) => { carModelTemplate = gltf.scene; resolve(carModelTemplate); },
+      (gltf) => { upgradeGltfCarTemplate(gltf.scene); carModelTemplate = gltf.scene; resolve(carModelTemplate); },
       undefined,
       (err) => { console.warn('Car model load failed', err); resolve(null); }
     );
@@ -2881,15 +2988,16 @@ function loadCarModelTemplate() {
 
 function setBrakeLight(mat, on) {
   if (!mat) return;
-  mat.color.setHex(on ? 0xff1122 : 0x440000);
-  if (mat.emissive) mat.emissive.setHex(on ? 0xff1122 : 0x330000);
+  mat.color.setHex(on ? 0xe00b1b : 0x440000);
+  if (mat.emissive) mat.emissive.setHex(on ? 0xff0a18 : 0x330000);
+  if (typeof mat.emissiveIntensity === 'number') mat.emissiveIntensity = on ? 1.6 : 0.45;
 }
 
 function createGT3CarModel(hexColor) {
   if (!carModelTemplate) return createProceduralGT3CarModel(hexColor);
   const clone = carModelTemplate.clone(true);
   const envMap = hdriEnvMap || getProceduralEnvMap();
-  const envScale = hdriEnvMap ? 0.6 : 1.0;
+  const glassMat = createCarGlassMaterial(envMap);
   let paintMat = null;
   clone.traverse((o) => {
     if (!o.isMesh || !o.material) return;
@@ -2897,23 +3005,40 @@ function createGT3CarModel(hexColor) {
     o.receiveShadow = true;
     const cloned = (Array.isArray(o.material) ? o.material : [o.material]).map((m) => {
       if (!m) return m;
-      const cm = m.clone();
-      cm.envMap = envMap;
-      let intensity = 0.7;
-      if (cm.name === 'Paint_SatinGraphite') {
-        if (cm.color) cm.color.setHex(hexColor);
-        cm.metalness = 0.6;
-        cm.roughness = 0.28;
-        intensity = 1.1;
-        paintMat = cm;
-      } else if (cm.name === 'Glass_DarkTint') {
-        intensity = 1.5;
-      } else if (cm.name === 'Carbon_Dark' || cm.name === 'Trim_Black') {
-        intensity = 0.5;
-      } else if (cm.name === 'Tyre_Rubber') {
-        intensity = 0.15;
+      const nm = m.name || '';
+      if (nm === 'Paint_SatinGraphite') {
+        // Glossy clearcoat paint with strong HDRI reflections and extra surface depth.
+        paintMat = applyCarPaintDepth(configureCarReflection(new THREE.MeshPhysicalMaterial({
+          color: hexColor,
+          metalness: 0.60,
+          roughness: 0.24,
+          clearcoat: 0.9,
+          clearcoatRoughness: 0.06,
+          reflectivity: 0.88,
+          side: m.side
+        }), envMap, 0.95), 0.18, 0.95);
+        paintMat.name = nm;
+        return paintMat;
       }
-      cm.envMapIntensity = intensity * envScale;
+      if (nm === 'Glass_DarkTint') {
+        const gm = glassMat.clone();
+        gm.name = nm;
+        gm.side = m.side;
+        return gm;
+      }
+      const cm = m.clone();
+      let desired = 0.32;
+      if (nm === 'Carbon_Dark' || nm === 'Trim_Black') desired = 0.32;
+      else if (nm === 'Tyre_Rubber') desired = 0.08;
+      else if (nm === 'Wheel_Disc') desired = 0.65;
+      else if (nm === 'Light_Red' || nm === 'Light_White') desired = 0.22;
+      else if (nm === 'Hypercar_IntakeBlack') desired = 0.10;
+      configureCarReflection(cm, envMap, desired);
+      if (nm === 'Light_Red') {
+        cm.color.setHex(0x600808);
+        cm.emissive.setHex(0xff0a18);
+        cm.emissiveIntensity = 0.6;
+      }
       cm.needsUpdate = true;
       return cm;
     });
@@ -3193,6 +3318,11 @@ function spawnFx(pool, x, y, z, vx, vy, vz, life, size0, size1, r, g, b, a0, gra
 }
 function updateFxPool(pool, dt) {
   const list = pool.list;
+  if (list.length === 0) {
+    // Skip buffer uploads on frames with no live particles.
+    if (pool._drawn !== 0) { pool.geo.setDrawRange(0, 0); pool._drawn = 0; }
+    return;
+  }
   for (let i = list.length - 1; i >= 0; i--) {
     const p = list[i];
     p.life += dt;
@@ -3208,6 +3338,7 @@ function updateFxPool(pool, dt) {
     pool.alphas[i] = p.a0 * (1 - t) * (1 - t * 0.35);
   }
   pool.geo.setDrawRange(0, list.length);
+  pool._drawn = list.length;
   const attrs = pool.geo.attributes;
   attrs.position.needsUpdate = true;
   attrs.aColor.needsUpdate = true;
@@ -7442,6 +7573,7 @@ function animate(now) {
   updateSmokePuffs(dt);
   updateSparkParticles(dt);
   updateFxPools(dt);
+  puddleReflectFrame++;
   if (mpMode) { broadcastMpState(); updateRemoteCars(dt); }
   updateVisualsAndHUD(dt);
   updateSunShadowFollow();
