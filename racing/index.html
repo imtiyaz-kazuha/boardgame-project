@@ -6,7 +6,7 @@
   <title>Imti Corsa GT: Pro Simulator | Imtiboard</title>
   <link rel="stylesheet" href="../shared/common.css" />
   <link rel="stylesheet" href="../shared/mobile.css">
-  <link rel="stylesheet" href="racing.css?v=10.00" />
+  <link rel="stylesheet" href="racing.css?v=10.04" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
@@ -112,6 +112,16 @@
             </select>
             <p class="field-note">Auto mode drops resolution and scenery when frame time gets high.</p>
           </div>
+
+          <div class="field">
+            <label for="menuTouchControls"><span><span class="num">11</span>On-screen Pedals</span></label>
+            <select id="menuTouchControls" class="sim-select">
+              <option value="auto" selected>Auto — match this device</option>
+              <option value="on">On — touch buttons</option>
+              <option value="off">Off — desktop HUD and keys</option>
+            </select>
+            <p class="field-note">Use Off to hide the touch pedals on a PC, or On to force them on a tablet.</p>
+          </div>
         </div>
 
         <!-- Right column: car setup and controls -->
@@ -177,8 +187,9 @@
               <div><kbd>B</kbd><kbd>E</kbd> ERS boost</div>
               <div><kbd>C</kbd><kbd>R</kbd> Cam / Reset car</div>
               <div><kbd>L</kbd> Racing line</div>
+              <div><kbd>Space</kbd> Handbrake · <kbd>H</kbd> Controls · <kbd>F</kbd> Full</div>
               <div><kbd>Esc</kbd> Pause and settings · <kbd>Tab</kbd> Garage</div>
-              <div><kbd>Wheel</kbd>/<kbd>Pad</kbd> Steer, pedals · A DRS · B ERS · Y Cam · X Reset</div>
+              <div><kbd>Wheel</kbd>/<kbd>Pad</kbd> Steer, pedals · A DRS · B ERS · LB Handbrake · Y Cam · X Reset</div>
             </div>
           </div>
         </div>
@@ -235,6 +246,35 @@
       <div class="modal-actions">
         <button id="mpStartBtn" class="btn-primary hidden">Start MP Race →</button>
         <button id="mpCloseBtn" class="btn-ghost">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls Help Overlay -->
+  <div id="controlsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-strip yellow"></div>
+      <div class="modal-kicker">Driver Reference</div>
+      <h2 class="modal-title">Controls</h2>
+      <div class="modal-sub">Keys, wheel and gamepad inputs. Press <kbd>Esc</kbd> or <kbd>H</kbd> to close.</div>
+
+      <div class="stat-table controls-table">
+        <div class="stat-row"><span>Throttle / Brake</span><span><kbd>W</kbd> <kbd>S</kbd> · <kbd>↑</kbd> <kbd>↓</kbd></span></div>
+        <div class="stat-row"><span>Steering</span><span><kbd>A</kbd> <kbd>D</kbd> · <kbd>←</kbd> <kbd>→</kbd></span></div>
+        <div class="stat-row"><span>DRS wing</span><span><kbd>X</kbd> · <kbd>Shift</kbd></span></div>
+        <div class="stat-row"><span>ERS boost</span><span><kbd>B</kbd> · <kbd>E</kbd></span></div>
+        <div class="stat-row"><span>Handbrake</span><span><kbd>Space</kbd></span></div>
+        <div class="stat-row"><span>Camera</span><span><kbd>C</kbd></span></div>
+        <div class="stat-row"><span>Reset car to track</span><span><kbd>R</kbd></span></div>
+        <div class="stat-row"><span>Racing line</span><span><kbd>L</kbd></span></div>
+        <div class="stat-row"><span>Pit garage</span><span><kbd>Tab</kbd></span></div>
+        <div class="stat-row"><span>Fullscreen</span><span><kbd>F</kbd></span></div>
+        <div class="stat-row"><span>Pause / resume</span><span><kbd>Esc</kbd></span></div>
+        <div class="stat-row"><span>Wheel / gamepad</span><span>A DRS · B ERS · LB Handbrake · Y Cam · X Reset</span></div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="controlsCloseBtn" class="btn-primary">Got it</button>
       </div>
     </div>
   </div>
@@ -370,6 +410,8 @@
       <button id="setupToggleBtn" class="hud-btn hud-btn-accent sm-hide">Setup</button>
       <button id="cameraBtn" class="hud-btn">Cam · Chase</button>
       <button id="audioBtn" class="hud-btn">Sound · Off</button>
+      <button id="fullscreenBtn" class="hud-btn sm-hide" title="Fullscreen (F)">⛶ Full</button>
+      <button id="helpBtn" class="hud-btn sm-hide" title="Controls (H)" aria-label="Controls help">?</button>
       <button id="resetCarBtn" class="hud-btn">Reset</button>
     </div>
   </header>
@@ -520,6 +562,7 @@
       <div class="boosts">
         <button id="touchErs" class="tbtn tbtn-boost tbtn-ers">ERS</button>
         <button id="touchDrs" class="tbtn tbtn-boost tbtn-drs">DRS</button>
+        <button id="touchHandbrake" class="tbtn tbtn-boost tbtn-hb">HB</button>
       </div>
       <button id="touchBrake" class="tbtn tbtn-brake">
         <span class="tbtn-ico">▼</span>
@@ -562,6 +605,7 @@
         <label><span>Brake balance</span><span id="valBrakeBias">61% front</span></label>
         <input id="setupBrakeBias" type="range" min="49" max="74" step="3" value="61" />
       </div>
+      <button id="resetSetupBtn" class="gfx-pick-btn" type="button">Reset setup to defaults</button>
       <div class="gfx-block">
         <label style="display:flex;justify-content:space-between;margin-bottom:6px;color:#cfd5e0;font-size:11px">
           <span>Renderer quality</span>
@@ -581,6 +625,6 @@
     </div>
   </div>
 
-  <script src="game.js?v=10.00"></script>
+  <script src="game.js?v=10.04"></script>
 </body>
 </html>
