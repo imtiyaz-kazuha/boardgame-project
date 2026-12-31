@@ -6,7 +6,7 @@
   <title>Imti Corsa GT: Pro Simulator | Imtiboard</title>
   <link rel="stylesheet" href="../shared/common.css" />
   <link rel="stylesheet" href="../shared/mobile.css">
-  <link rel="stylesheet" href="racing.css?v=9.60" />
+  <link rel="stylesheet" href="racing.css?v=9.70" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
@@ -126,10 +126,10 @@
             <div class="field">
               <label for="menuCompound"><span><span class="num">06</span>Tyres</span></label>
               <select id="menuCompound" class="sim-select">
-                <option value="soft" selected>Soft slick</option>
-                <option value="medium">Medium</option>
-                <option value="hard">Hard</option>
-                <option value="drift">Drift</option>
+                <option value="soft" selected>Soft slick — fastest, wears fast</option>
+                <option value="medium">Medium — balanced wear</option>
+                <option value="hard">Hard — slow start, lasts long</option>
+                <option value="drift">Drift — low grip, loose rear</option>
               </select>
             </div>
           </div>
@@ -418,6 +418,11 @@
           </div>
         </div>
       </div>
+      <div class="tyre-wear-row">
+        <span class="tyre-wear-label">Life</span>
+        <div class="tyre-wear-bar"><div id="tyreWearFill" class="tyre-wear-fill" style="width: 100%"></div></div>
+        <span id="tyreWearText" class="tyre-wear-text">100%</span>
+      </div>
     </div>
 
     <!-- G-Force -->
@@ -573,6 +578,6 @@
     </div>
   </div>
 
-  <script src="game.js?v=9.60"></script>
+  <script src="game.js?v=9.70"></script>
 </body>
 </html>

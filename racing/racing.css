@@ -1875,3 +1875,38 @@ input[type='range'] {
   .modal-card.season-finish .finish-classification { max-height: 92px; }
   .modal-card.season-finish .finish-season .fs-table { max-height: 74px; }
 }
+
+/* Tyre life (wear) bar under the tyre temperatures */
+.tyre-wear-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  font-family: var(--font-mono);
+}
+.tyre-wear-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mut);
+}
+.tyre-wear-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.tyre-wear-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 3px;
+  background: var(--green);
+  transition: width 0.3s linear;
+}
+.tyre-wear-fill.warn { background: var(--acc); }
+.tyre-wear-fill.crit { background: #f87171; }
+.tyre-wear-text { font-size: 10px; font-weight: 700; color: var(--green); min-width: 34px; text-align: right; }
+.tyre-wear-text.warn { color: var(--acc); }
+.tyre-wear-text.crit { color: #f87171; }

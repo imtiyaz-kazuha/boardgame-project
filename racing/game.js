@@ -2674,6 +2674,7 @@ function spawnAiGrid(count, customGridOrder = null) {
       brake: 0,
       mass: 1250, inertia: 2150, wheelbase: 2.75, cgFront: 1.34, cgRear: 1.41,
       wingLevel: 8, compound: 'soft', damageHealth: 100, engineAlive: true, handbrake: false, downforceN: 0,
+      tyreWear: 0, tyreGripScale: 1.0,
       targetLat: lanePref, attackCar: null, attackSide: 0, attackTimer: 0, diveTimer: 0,
       defendCar: null, defendSide: 0, defendTimer: 0,
       lanePref,
@@ -2943,6 +2944,12 @@ function stepAiPhysics(dt) {
     ai.targetLat = desiredLat;
     const steerOffset = desiredLat - nearest.sample.raceOffset;
 
+    // ---------- Tyre wear: cornering load and braking wear the tyres during the run ----------
+    const aiScrub = Math.min(1.3, Math.abs(ai.ayPrev || 0) / 18 + (ai.brake || 0) * 0.25);
+    const aiWearRate = TYRE_WEAR_RATE[ai.compound] || TYRE_WEAR_RATE.medium;
+    if (speedMs > 6) ai.tyreWear = Math.min(1, (ai.tyreWear || 0) + aiWearRate * (0.35 + aiScrub) * dt);
+    ai.tyreGripScale = 1 - TYRE_WEAR_GRIP * (ai.tyreWear || 0);
+
     // ---------- Steering: curvature control on the racing line ----------
     // Feed-forward from the line's own curvature plus a PD correction on the lateral and
     // heading error relative to the line. steerForCurvature() turns the commanded curvature
@@ -2979,6 +2986,8 @@ function stepAiPhysics(dt) {
       const sB = trackSamples[(nearest.index + 1) % TRACK_SAMPLES];
       vAllow = (sA.lineVRef + (sB.lineVRef - sA.lineVRef) * frac) * speedScale;
     }
+    // Worn tyres cut the corner speed the car can hold (the same grip loss as the player).
+    if (ai.tyreWear > 0) vAllow *= Math.sqrt(Math.max(0.5, 1 - TYRE_WEAR_GRIP * ai.tyreWear));
     const overSpeed = speedMs - vAllow;
     // Pedal = decel the profile asks for right now (envelope slope over this sample) + a
     // correction on the overspeed
@@ -4365,9 +4374,16 @@ const COMPOUND_GRIP = { soft: 1.08, medium: 1.00, hard: 0.93, drift: 0.84 };
 const TYRE_START_TEMP = { soft: 80, medium: 78, hard: 76, drift: 64 };
 const TYRE_TARGET_TEMP = { soft: 88, medium: 92, hard: 96, drift: 82 };
 
+// Tyre wear (player and AI): 0 = new, 1 = fully worn. Wear grows with time on the tyres
+// and faster with slides, wheelspin and lockups. Soft wears fastest, hard slowest.
+// Grip falls in a straight line to TYRE_WEAR_GRIP less at 100% wear.
+const TYRE_WEAR_RATE = { soft: 0.0020, medium: 0.0014, hard: 0.00095, drift: 0.0022 }; // wear per second
+const TYRE_WEAR_GRIP = 0.14;
+
 function resetTyreTemps() {
   const start = TYRE_START_TEMP[car.compound] || 78;
   car.tires.forEach((t, i) => { t.temp = start + (i >= 2 ? 2 : 0); t.slip = 0; });
+  car.tyreWear = 0;
   car.tyreGripScale = 1.0;
 }
 
@@ -4396,7 +4412,13 @@ function updateTyreTemps(c, dyn, dt, speedMs) {
     c.tires[2].temp -= sideShift; c.tires[3].temp += sideShift;
   }
   const avg = (c.tires[0].temp + c.tires[1].temp + c.tires[2].temp + c.tires[3].temp) / 4;
-  c.tyreGripScale = tyreGripFromTemp(avg);
+
+  // Wear: clean driving wears the tyres slowly; slides, wheelspin and lockups wear them faster.
+  const scrub = Math.min(1.4, Math.abs(dyn.slipAngleF) * 2.2 + Math.abs(dyn.slipAngleR) * 2.6
+    + (c.wheelSpin || 0) * 1.3 + (c.lockupF ? 0.5 : 0) + (c.lockupR ? 0.5 : 0));
+  const wearRate = TYRE_WEAR_RATE[c.compound] || TYRE_WEAR_RATE.medium;
+  if (speedMs > 6) c.tyreWear = Math.min(1, (c.tyreWear || 0) + wearRate * (0.35 + scrub) * dt);
+  c.tyreGripScale = tyreGripFromTemp(avg) * (1 - TYRE_WEAR_GRIP * (c.tyreWear || 0));
 }
 
 // Car parameters for the two-axle dynamics model.
@@ -5339,6 +5361,18 @@ function updateVisualsAndHUD(dt) {
     }
   });
 
+  // Tyre life bar: 100% is new, 0% is fully worn.
+  const wearFill = document.getElementById('tyreWearFill');
+  const wearText = document.getElementById('tyreWearText');
+  if (wearFill && wearText) {
+    const life = Math.max(0, Math.min(100, Math.round((1 - (car.tyreWear || 0)) * 100)));
+    const wearState = life < 15 ? ' crit' : life < 40 ? ' warn' : '';
+    wearFill.style.width = `${life}%`;
+    wearFill.className = 'tyre-wear-fill' + wearState;
+    wearText.textContent = `${life}%`;
+    wearText.className = 'tyre-wear-text' + wearState;
+  }
+
   // Telemetry notices: ERS empty and tyres running too hot.
   const ersLowNow = car.ersBattery <= 0.5;
   if (ersLowNow && !lastErsLowNotice && !isMenuOpen && !isRaceFinished) showRaceNotice('ERS EMPTY · HARVEST ON BRAKING', 'plain');
@@ -5347,6 +5381,11 @@ function updateVisualsAndHUD(dt) {
     lastTyreHotNoticeAt = performance.now();
     showRaceNotice('TYRES HOT · EASE THE SLIDE', 'plain');
   }
+  // Tyres near the end of their life: warn once, with a long cooldown.
+  if (car.tyreWear > 0.85 && !lastTyreWornNotice && !isMenuOpen && !isRaceFinished) {
+    showRaceNotice('TYRES WORN · GRIP IS LOW', 'plain');
+  }
+  lastTyreWornNotice = car.tyreWear > 0.85;
 
   if (gCtx) {
     gCtx.clearRect(0, 0, 80, 80);
@@ -5626,6 +5665,7 @@ function showRaceNotice(text, kind) {
 
 let lastErsLowNotice = false;
 let lastTyreHotNoticeAt = 0;
+let lastTyreWornNotice = false;
 
 let lapToastTimer = null;
 function showLapToast(kicker, timeMs, kind, sectorSplits, deltaToPrevBestMs) {
