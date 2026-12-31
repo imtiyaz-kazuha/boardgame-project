@@ -1202,7 +1202,7 @@ let showRacingLine = false;
 // It includes downforce-boosted brake force, aero drag and rolling resistance.
 function aiBrakeDecel(v) {
   // The AI plans with a small braking margin so it can finish braking before turn-in.
-  return carBrakeDecel(v) * 0.92;
+  return carBrakeDecel(v) * 0.96;
 }
 
 function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
@@ -1212,8 +1212,8 @@ function buildAiSpeedProfile(trackSamples, metersPerSample, speedScale) {
   for (let i = 0; i < n; i++) {
     const s = trackSamples[i];
     let v = s.lineVRef * speedScale;
-    // Ease off a little at sausage kerbs so the car tracks the line and never touches them.
-    if (s.hasSausageL || s.hasSausageR) v *= 0.88;
+    // Ease off at sausage kerbs so the car tracks the line and never touches them.
+    if (s.hasSausageL || s.hasSausageR) v *= 0.85;
     prof[i] = Math.max(5, Math.min(150, v));
   }
   for (let pass = 0; pass < 3; pass++) {
@@ -2697,7 +2697,7 @@ function spawnAiGrid(count, customGridOrder = null) {
     });
     const ai = aiCars[aiCars.length - 1];
     const pace = 0.98 + (i / Math.max(1, count)) * 0.08;
-    const commit = THREE.MathUtils.clamp(0.66 + (pace * aiSkillMultiplier - 0.88) * 0.77, 0.62, 0.82);
+    const commit = THREE.MathUtils.clamp(0.72 + (pace * aiSkillMultiplier - 0.88) * 0.85, 0.66, 0.88);
     ai.commit = commit;
     ai.vProf = buildAiSpeedProfile(trackSamples, totalTrackLength / TRACK_SAMPLES, Math.sqrt(commit * AI_TUNE.cornerGrip));
   }
@@ -2793,10 +2793,10 @@ function stepAiPhysics(dt) {
       if (sw.hasSausageL) sausL = true;
       if (sw.hasSausageR) sausR = true;
     }
-    const edgeL = halfWNow - (sausL ? 3.2 : 1.4);
-    const edgeR = halfWNow - (sausR ? 3.2 : 1.4);
-    const hardL = halfWNow - (sausL ? 3.1 : 1.0);
-    const hardR = halfWNow - (sausR ? 3.1 : 1.0);
+    const edgeL = halfWNow - (sausL ? 3.6 : 1.4);
+    const edgeR = halfWNow - (sausR ? 3.6 : 1.4);
+    const hardL = halfWNow - (sausL ? 3.5 : 1.0);
+    const hardR = halfWNow - (sausR ? 3.5 : 1.0);
 
     // ---------- Race awareness: cars ahead, behind, and alongside ----------
     let ahead = null, aheadGapM = Infinity, aheadLat = 0;
@@ -2974,6 +2974,7 @@ function stepAiPhysics(dt) {
     // ai.vProf holds this driver's corner limit plus the full-braking envelope of every
     // corner ahead. Brake only when the car is above that envelope.
     let wantBrake = 0.0;
+    let wantThrottle = 0.0;
     let vAllow;
     if (ai.vProf) {
       const iA = nearest.index, iB = (iA + 1) % TRACK_SAMPLES;
@@ -2996,15 +2997,26 @@ function stepAiPhysics(dt) {
       const iA = nearest.index;
       profSlope = (ai.vProf[iA] - ai.vProf[(iA + 1) % TRACK_SAMPLES]) / (trackSamples[iA].lineSpacing || ds);
     }
-    const aNeed = profSlope * speedMs + 1.6 * overSpeed;
-    if (aNeed > 0.4) {
-      wantBrake = THREE.MathUtils.clamp(aNeed / aiBrakeDecel(speedMs), 0.12, 1.0);
+    const aNeed = profSlope * speedMs + 1.4 * overSpeed;
+    // Decel a car gets for free by lifting off the throttle (engine braking + aero drag +
+    // rolling resistance). Below this, the AI coasts instead of braking.
+    const coastCap = 1.0 + 0.45 * speedMs * speedMs / 1250;
+    if (aNeed > coastCap) {
+      const excess = aNeed - coastCap * 0.6;
+      wantBrake = THREE.MathUtils.clamp(excess / aiBrakeDecel(speedMs), 0.12, 1.0);
+      wantThrottle = 0.0;
+    } else if (aNeed > 0.6) {
+      // Coast: lift the throttle, do not brake.
+      wantBrake = 0.0;
+      wantThrottle = 0.0;
+    } else {
+      wantBrake = 0.0;
+      wantThrottle = 1.0;
     }
-    let wantThrottle = wantBrake > 0.02 ? 0.0 : 1.0;
     // Recover after a hit or a big slide: ease off and let steering catch the car
     const yawError = Math.abs(ai.yawRate) > 1.4 && speedMs > 20;
     if (yawError && !diving) {
-      wantThrottle = Math.min(wantThrottle, 0.55);
+      wantThrottle = Math.min(wantThrottle, 0.70);
     }
     ai.throttle = THREE.MathUtils.lerp(ai.throttle, wantThrottle, dt * 14);
     ai.brake = THREE.MathUtils.lerp(ai.brake, wantBrake, dt * 16);
@@ -4490,7 +4502,7 @@ const CAR_PHYS = {
 };
 
 // AI driver calibration: how much of the physical grip it uses for corner speed and braking
-const AI_TUNE = { cornerGrip: 0.95, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
+const AI_TUNE = { cornerGrip: 0.985, steerOmega: 1.8, steerZeta: 0.9, previewTime: 0.10 };
 
 function engineTorqueAt(rpm) {
   const x = (rpm - CAR_PHYS.torquePeakRpm) / CAR_PHYS.torqueSpan;
