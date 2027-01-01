@@ -619,6 +619,7 @@ function renderFrame() {
   u.uGodStrength.value = postFX.godRaysEnabled ? postFX.godStrength : 0;
   u.uSSAOStrength.value = postFX.depthEnabled ? postFX.ssaoStrength : 0;
   updateGodRaySunUniforms();
+  updateTreeChunkVisibility();
   if (cloudLayer.mesh) cloudLayer.mesh.position.copy(camera.position);
   // One shadow-map update per frame. Puddle reflections reuse it instead of rendering it again.
   if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = true;
@@ -1533,6 +1534,12 @@ const treeModelAssets = { loaded: false, species: {} };
 let treeModelLoadPromise = null;
 let lastTreeTheme = null;
 let lastTreeTier = null;
+// Tree instances are split into grid chunks so off-screen groups are skipped.
+const TREE_CHUNK_SIZE = 200;
+const TREE_VIEW_DISTANCE = 1500;
+let treeChunks = [];
+const _treeFrustum = new THREE.Frustum();
+const _treeProjScreen = new THREE.Matrix4();
 
 function loadTreeModelAssets() {
   if (treeModelLoadPromise) return treeModelLoadPromise;
@@ -1605,6 +1612,7 @@ function loadTreeModelAssets() {
 
 // Remove only the tree meshes so tier changes and model swaps do not stack forests.
 function clearTreeMeshes() {
+  treeChunks = [];
   for (let i = environmentPropsGroup.children.length - 1; i >= 0; i--) {
     const child = environmentPropsGroup.children[i];
     if (!child.userData || !child.userData.isTree) continue;
@@ -1625,47 +1633,108 @@ function addInstancedTrees(placements, leafColor) {
   clearTreeMeshes();
   const useModels = treeModelAssets.loaded;
   const geos = useModels ? null : getTreeGeometries();
+  const dummy = new THREE.Object3D();
+  const tintColor = new THREE.Color();
+
+  // Contact AO discs under every tree trunk.
+  const aoMat = new THREE.MeshBasicMaterial({
+    map: getContactShadowTexture(), transparent: true, opacity: 0.58, depthWrite: false,
+    color: 0x000000, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+  });
+  aoMat.userData.keepMap = true;
+  const aoGeo = new THREE.PlaneGeometry(1, 1);
+  aoGeo.rotateX(-Math.PI / 2);
+  const addAoDiscs = (list, chunk) => {
+    const aoMesh = new THREE.InstancedMesh(aoGeo, aoMat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      dummy.position.set(p.x, p.y + 0.06, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(p.scale * 6.8, 1, p.scale * 6.8);
+      dummy.updateMatrix();
+      aoMesh.setMatrixAt(i, dummy.matrix);
+    }
+    aoMesh.instanceMatrix.needsUpdate = true;
+    aoMesh.frustumCulled = false;
+    aoMesh.castShadow = false;
+    aoMesh.renderOrder = 2;
+    aoMesh.userData.isTree = true;
+    aoMesh.userData.isTreeAo = true;
+    environmentPropsGroup.add(aoMesh);
+    if (chunk) chunk.meshes.push(aoMesh);
+  };
+
+  if (useModels && (treeModelAssets.species.broadleaf || treeModelAssets.species.conifer)) {
+    // Group trees into grid cells. Each cell gets its own instanced meshes so the
+    // renderer can skip whole cells that are outside the camera view or far away.
+    const cells = new Map();
+    for (let i = 0; i < placements.length; i++) {
+      const p = placements[i];
+      const cx = Math.floor(p.x / TREE_CHUNK_SIZE);
+      const cz = Math.floor(p.z / TREE_CHUNK_SIZE);
+      const key = cx + '_' + cz;
+      let cell = cells.get(key);
+      if (!cell) { cell = { cx, cz, list: [] }; cells.set(key, cell); }
+      cell.list.push(p);
+    }
+    const chunkRadius = TREE_CHUNK_SIZE * 0.55 + 42;
+    cells.forEach((cell) => {
+      const chunk = {
+        cx: cell.cx, cz: cell.cz,
+        centerY: 12,
+        sphere: new THREE.Sphere(new THREE.Vector3((cell.cx + 0.5) * TREE_CHUNK_SIZE, 12, (cell.cz + 0.5) * TREE_CHUNK_SIZE), chunkRadius),
+        meshes: [],
+        nearShadow: true
+      };
+      ['conifer', 'broadleaf'].forEach((species) => {
+        const list = cell.list.filter((p) => p.species === species);
+        if (!list.length || !treeModelAssets.species[species]) return;
+        // Instance each model part (trunk, branches, leaves) for this cell.
+        const baseH = TREE_MODEL_HEIGHT[species] || 12;
+        treeModelAssets.species[species].parts.forEach((part) => {
+          const mesh = new THREE.InstancedMesh(part.geo, part.mat, list.length);
+          const leafPart = /leaf|leaves|twig|needle/i.test((part.mat && part.mat.name) || '');
+          for (let i = 0; i < list.length; i++) {
+            const p = list[i];
+            dummy.position.set(p.x, p.y, p.z);
+            dummy.rotation.set(0, p.rotY, 0);
+            const s = p.scale * baseH;
+            dummy.scale.set(s, s * p.stretch, s);
+            dummy.updateMatrix();
+            mesh.setMatrixAt(i, dummy.matrix);
+            const f = 0.82 + p.tint * 0.18;
+            // Foliage gets a slight green boost so the trees read as healthy parkland green.
+            if (leafPart) tintColor.setRGB(f * 0.95, Math.min(1.12, f * 1.12), f * 0.86);
+            else tintColor.setRGB(f, f * (0.97 + p.tint * 0.05), f);
+            mesh.setColorAt(i, tintColor);
+          }
+          mesh.instanceMatrix.needsUpdate = true;
+          if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+          mesh.frustumCulled = false;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.userData.isTree = true;
+          environmentPropsGroup.add(mesh);
+          chunk.meshes.push(mesh);
+        });
+      });
+      if (chunk.meshes.length) {
+        addAoDiscs(cell.list, chunk);
+        treeChunks.push(chunk);
+      }
+    });
+    return;
+  }
+
+  if (!geos) return;
   const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5b4130 });
   const coniferMat = new THREE.MeshLambertMaterial({ color: 0x245430 });
   const broadleafMat = new THREE.MeshLambertMaterial({ color: leafColor });
   applyFoliageSubsurface(coniferMat, 0xffc36b, 0.34);
   applyFoliageSubsurface(broadleafMat, 0xffc97a, 0.42);
-  const dummy = new THREE.Object3D();
-  const tintColor = new THREE.Color();
   ['conifer', 'broadleaf'].forEach((species) => {
     const list = placements.filter((p) => p.species === species);
     if (!list.length) return;
-    if (useModels && treeModelAssets.species[species]) {
-      // Instance each model part (trunk, branches, leaves) across every tree of this species.
-      const baseH = TREE_MODEL_HEIGHT[species] || 12;
-      treeModelAssets.species[species].parts.forEach((part) => {
-        const mesh = new THREE.InstancedMesh(part.geo, part.mat, list.length);
-        const leafPart = /leaf|leaves|twig|needle/i.test((part.mat && part.mat.name) || '');
-        for (let i = 0; i < list.length; i++) {
-          const p = list[i];
-          dummy.position.set(p.x, p.y, p.z);
-          dummy.rotation.set(0, p.rotY, 0);
-          const s = p.scale * baseH;
-          dummy.scale.set(s, s * p.stretch, s);
-          dummy.updateMatrix();
-          mesh.setMatrixAt(i, dummy.matrix);
-          const f = 0.82 + p.tint * 0.18;
-          // Foliage gets a slight green boost so the trees read as healthy parkland green.
-          if (leafPart) tintColor.setRGB(f * 0.95, Math.min(1.12, f * 1.12), f * 0.86);
-          else tintColor.setRGB(f, f * (0.97 + p.tint * 0.05), f);
-          mesh.setColorAt(i, tintColor);
-        }
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        mesh.frustumCulled = false;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.userData.isTree = true;
-        environmentPropsGroup.add(mesh);
-      });
-      return;
-    }
-    if (!geos) return;
     const trunkMesh = new THREE.InstancedMesh(geos[species + 'Trunk'], trunkMat, list.length);
     const leafMesh = new THREE.InstancedMesh(geos[species + 'Foliage'], species === 'conifer' ? coniferMat : broadleafMat, list.length);
     for (let i = 0; i < list.length; i++) {
@@ -1693,29 +1762,33 @@ function addInstancedTrees(placements, leafColor) {
     leafMesh.userData.isTree = true;
     environmentPropsGroup.add(trunkMesh, leafMesh);
   });
+  addAoDiscs(placements, null);
+}
 
-  // Contact AO discs under every tree trunk.
-  const aoMat = new THREE.MeshBasicMaterial({
-    map: getContactShadowTexture(), transparent: true, opacity: 0.58, depthWrite: false,
-    color: 0x000000, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
-  });
-  aoMat.userData.keepMap = true;
-  const aoGeo = new THREE.PlaneGeometry(1, 1);
-  aoGeo.rotateX(-Math.PI / 2);
-  const aoMesh = new THREE.InstancedMesh(aoGeo, aoMat, placements.length);
-  for (let i = 0; i < placements.length; i++) {
-    const p = placements[i];
-    dummy.position.set(p.x, p.y + 0.06, p.z);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(p.scale * 6.8, 1, p.scale * 6.8);
-    dummy.updateMatrix();
-    aoMesh.setMatrixAt(i, dummy.matrix);
+// Hide tree cells outside the view and let only cells around the car cast shadows.
+function updateTreeChunkVisibility() {
+  if (!treeChunks.length) return;
+  camera.updateMatrixWorld();
+  _treeProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  _treeFrustum.setFromProjectionMatrix(_treeProjScreen);
+  const cp = camera.position;
+  const carCX = Math.floor(car.x / TREE_CHUNK_SIZE);
+  const carCZ = Math.floor(car.z / TREE_CHUNK_SIZE);
+  const maxDist = TREE_VIEW_DISTANCE;
+  for (let i = 0; i < treeChunks.length; i++) {
+    const ch = treeChunks[i];
+    const s = ch.sphere;
+    const nearShadow = Math.abs(ch.cx - carCX) <= 1 && Math.abs(ch.cz - carCZ) <= 1;
+    if (ch.nearShadow !== nearShadow) {
+      ch.nearShadow = nearShadow;
+      for (let j = 0; j < ch.meshes.length; j++) {
+        if (!ch.meshes[j].userData.isTreeAo) ch.meshes[j].castShadow = nearShadow;
+      }
+    }
+    const dx = s.center.x - cp.x, dy = s.center.y - cp.y, dz = s.center.z - cp.z;
+    const visible = (dx * dx + dy * dy + dz * dz) <= (maxDist + s.radius) * (maxDist + s.radius) && _treeFrustum.intersectsSphere(s);
+    for (let j = 0; j < ch.meshes.length; j++) ch.meshes[j].visible = visible;
   }
-  aoMesh.instanceMatrix.needsUpdate = true;
-  aoMesh.frustumCulled = false;
-  aoMesh.renderOrder = 2;
-  aoMesh.userData.isTree = true;
-  environmentPropsGroup.add(aoMesh);
 }
 
 function isClearOfTrack(px, pz, margin) {
@@ -1762,12 +1835,12 @@ function buildTrackTrees(themeKey) {
     });
   };
 
-  // Tree line along both sides of the circuit. GLTF trees are heavier, so they use a wider spacing.
-  const step = useModels ? (tier === 'ultra' ? 12 : tier === 'medium' ? 16 : 20) : (isCity ? 6 : 4);
+  // Tree line along both sides of the circuit. The lighter tree models allow dense rows.
+  const step = useModels ? (tier === 'ultra' ? 5 : tier === 'medium' ? 7 : 12) : (isCity ? 6 : 4);
   for (let i = 0; i < TRACK_SAMPLES; i += step) {
     const s = trackSamples[i];
     for (let side = -1; side <= 1; side += 2) {
-      if (rng() < 0.1) continue;
+      if (rng() < 0.08) continue;
       const off = (s.wallOff || WALL_OFFSET) + 5.5 + Math.pow(rng(), 1.6) * 32;
       const px = s.pt.x + s.right.x * side * off;
       const pz = s.pt.z + s.right.z * side * off;
@@ -1776,9 +1849,24 @@ function buildTrackTrees(themeKey) {
     }
   }
 
+  // Parkland groves behind the tree line for the non-city circuits.
+  if (useModels && !isCity) {
+    const groveTries = tier === 'ultra' ? 200 : tier === 'medium' ? 110 : 40;
+    for (let i = 0; i < groveTries; i++) {
+      const s = trackSamples[Math.floor(rng() * TRACK_SAMPLES)];
+      if (!s) continue;
+      const side = rng() < 0.5 ? -1 : 1;
+      const off = (s.wallOff || WALL_OFFSET) + 26 + Math.pow(rng(), 1.4) * 110;
+      const px = s.pt.x + s.right.x * side * off;
+      const pz = s.pt.z + s.right.z * side * off;
+      if (!isClearOfTrack(px, pz, 8)) continue;
+      pushTree(px, pz, 0.85, 0.7);
+    }
+  }
+
   // Distant woodland for the parkland circuits
   if (!isCity) {
-    const distantTries = useModels ? (tier === 'ultra' ? 70 : tier === 'medium' ? 45 : 25) : 240;
+    const distantTries = useModels ? (tier === 'ultra' ? 240 : tier === 'medium' ? 140 : 50) : 240;
     for (let i = 0; i < distantTries; i++) {
       const ang = rng() * Math.PI * 2;
       const rad = 240 + Math.pow(rng(), 0.75) * 850;
